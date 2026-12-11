@@ -2145,7 +2145,30 @@ function VantixUI:CreateWindow(config)
 	end
 	local minimized = false
 	local animating = false
+	local showOpenButton = config.ShowOpenButton ~= false
+	local openButtonListeners = {}
 	local winRestorePos = win.Position
+
+	local function setShowOpenButton(enabled)
+		enabled = enabled == true
+		if tornDown then
+			showOpenButton = enabled
+			return
+		end
+		if enabled == showOpenButton then return end
+		showOpenButton = enabled
+		if not showOpenButton then
+			minOverlay.Visible = false
+		elseif minimized and not animating then
+			minOverlay.Position = savedMinPos
+			minOverlay.ZIndex = 1000
+			minOverlay.BackgroundTransparency = 0
+			minOverlay.Visible = true
+		end
+		for _, listener in ipairs(openButtonListeners) do
+			pcall(listener, showOpenButton)
+		end
+	end
 
 	local function doMinimize()
 		if minimized or animating then return end
@@ -2162,63 +2185,79 @@ function VantixUI:CreateWindow(config)
 		win:SetAttribute("RestoreSizeY", curSize.Y.Offset)
 		winRestorePos = win.Position
 
-		minOverlay.Visible = true
-		minOverlay.ZIndex = 1000
-		minOverlay.BackgroundTransparency = 0
-		minOverlay.Position = UDim2.new(savedMinPos.X.Scale, savedMinPos.X.Offset, savedMinPos.Y.Scale, savedMinPos.Y.Offset - 40)
-		tw(minOverlay, {Position = savedMinPos}, 0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out):Play()
+		if showOpenButton then
+			minOverlay.Visible = true
+			minOverlay.ZIndex = 1000
+			minOverlay.BackgroundTransparency = 0
+			minOverlay.Position = UDim2.new(savedMinPos.X.Scale, savedMinPos.X.Offset, savedMinPos.Y.Scale, savedMinPos.Y.Offset - 40)
+			tw(minOverlay, {Position = savedMinPos}, 0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out):Play()
+		else
+			minOverlay.Visible = false
+		end
 
-		-- shrink towards the pill
+		-- shrink towards the pill (or collapse in place when the pill is hidden)
 		local t = tw(win, {
-			Size = UDim2.new(0, pillW, 0, 0),
-			Position = savedMinPos,
+			Size = UDim2.new(0, showOpenButton and pillW or curSize.X.Offset, 0, 0),
+			Position = showOpenButton and savedMinPos or winRestorePos,
 			BackgroundTransparency = 1,
 		}, 0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 		t.Completed:Connect(function()
 			win.Visible = false
 			win.ClipsDescendants = false
 			win.Position = winRestorePos
+			if not showOpenButton then minOverlay.Visible = false end
 			animating = false
 		end)
 		t:Play()
+	end
+
+	local function restoreWin()
+		minOverlay.Visible = false
+		win.Visible = true
+		cursorSink.Visible = true
+		resizeBtn.Visible = true
+		resizeHandle.Visible = true
+		win.ClipsDescendants = true
+		local rW = win:GetAttribute("RestoreSizeX") or WIN_W
+		local rH = win:GetAttribute("RestoreSizeY") or WIN_H
+		if config.Size and not MOBILE then
+			rW = win:GetAttribute("RestoreSizeX") or math.clamp(config.Size[1], 200, vp.X - 20)
+			rH = win:GetAttribute("RestoreSizeY") or math.clamp(config.Size[2], 200, vp.Y - 40)
+		end
+		-- grow back out of the pill (or restore in place when the pill is hidden)
+		if showOpenButton then
+			win.Size = UDim2.new(0, pillW, 0, 0)
+			win.Position = savedMinPos
+		else
+			win.Size = UDim2.new(0, rW, 0, 0)
+			win.Position = winRestorePos
+		end
+		win.BackgroundTransparency = 1
+		local tr = tw(win,{
+			Size = UDim2.new(0, rW, 0, rH),
+			Position = winRestorePos,
+			BackgroundTransparency = 0,
+		}, 0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+		tr.Completed:Connect(function()
+			win.ClipsDescendants = false
+			tw(outerGlow, {BackgroundTransparency=0.93}, 0.15):Play()
+			minimized = false
+			animating = false
+		end)
+		tr:Play()
 	end
 
 	local function doRestore()
 		if not minimized or animating then return end
 		animating = true
 
-		local tp = tw(minOverlay, {Position = UDim2.new(savedMinPos.X.Scale, savedMinPos.X.Offset, savedMinPos.Y.Scale, savedMinPos.Y.Offset - 40)}, 0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-		tp.Completed:Connect(function()
-			minOverlay.Visible = false
-			win.Visible = true
-			cursorSink.Visible = true
-			resizeBtn.Visible = true
-			resizeHandle.Visible = true
-			win.ClipsDescendants = true
-			local rW = win:GetAttribute("RestoreSizeX") or WIN_W
-			local rH = win:GetAttribute("RestoreSizeY") or WIN_H
-			if config.Size and not MOBILE then
-				rW = win:GetAttribute("RestoreSizeX") or math.clamp(config.Size[1], 200, vp.X - 20)
-				rH = win:GetAttribute("RestoreSizeY") or math.clamp(config.Size[2], 200, vp.Y - 40)
-			end
-			-- grow back out of the pill
-			win.Size = UDim2.new(0, pillW, 0, 0)
-			win.Position = savedMinPos
-			win.BackgroundTransparency = 1
-			local tr = tw(win,{
-				Size = UDim2.new(0, rW, 0, rH),
-				Position = winRestorePos,
-				BackgroundTransparency = 0,
-			}, 0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-			tr.Completed:Connect(function()
-				win.ClipsDescendants = false
-				tw(outerGlow, {BackgroundTransparency=0.93}, 0.15):Play()
-				minimized = false
-				animating = false
-			end)
-			tr:Play()
-		end)
-		tp:Play()
+		if minOverlay.Visible then
+			local tp = tw(minOverlay, {Position = UDim2.new(savedMinPos.X.Scale, savedMinPos.X.Offset, savedMinPos.Y.Scale, savedMinPos.Y.Offset - 40)}, 0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+			tp.Completed:Connect(restoreWin)
+			tp:Play()
+		else
+			restoreWin()
+		end
 	end
 
 	minBtn.MouseButton1Click:Connect(doMinimize)
@@ -4016,6 +4055,47 @@ function VantixUI:CreateWindow(config)
 			})
 		end
 
+		-- toggle for the floating "Open <Title>" button shown when minimized
+		function Tab:AddOpenButtonToggle(opts)
+			opts = opts or {}
+			if opts.Default ~= nil then
+				setShowOpenButton(opts.Default)
+			end
+			local userCb = opts.Callback
+			local syncing = false
+			local toggleOpts = {
+				Title    = opts.Title or "On-Screen Menu Button",
+				Subtitle = opts.Subtitle or "Show the floating button when minimized (off = menu key only)",
+				Icon     = opts.Icon or "panel-top",
+				Default  = showOpenButton,
+				Keybind  = opts.Keybind ~= nil and opts.Keybind or false,
+				KeyMode  = opts.KeyMode,
+				Tooltip  = opts.Tooltip,
+				Callback = function(state)
+					if syncing then return end
+					setShowOpenButton(state)
+					if not state and not tornDown then
+						Window:Notify({
+							Title = TITLE,
+							Text = toggleKey and ("Open button hidden - press " .. toggleKey.Name .. " to toggle the menu") or "Open button hidden - set a UI Toggle Key to reopen the menu",
+							Icon = "eye-off",
+							Duration = 3,
+						})
+					end
+					if userCb then safeCall(userCb, state) end
+				end,
+			}
+			local tgl = self:AddToggle(toggleOpts)
+			table.insert(openButtonListeners, function(state)
+				if tgl:Get() ~= state then
+					syncing = true
+					tgl:Set(state)
+					syncing = false
+				end
+			end)
+			return tgl
+		end
+
 		return Tab
 	end
 
@@ -4545,6 +4625,14 @@ function VantixUI:CreateWindow(config)
 
 	function Window:GetToggleKey()
 		return toggleKey
+	end
+
+	function Window:SetShowOpenButton(enabled)
+		setShowOpenButton(enabled)
+	end
+
+	function Window:GetShowOpenButton()
+		return showOpenButton
 	end
 
 	return Window
