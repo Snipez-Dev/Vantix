@@ -2145,12 +2145,14 @@ function VantixUI:CreateWindow(config)
 	end
 	local minimized = false
 	local animating = false
-	local showOpenButton = config.ShowOpenButton ~= false
+	local requireOpenButton = UIS.TouchEnabled and (not UIS.KeyboardEnabled or not UIS.MouseEnabled)
+	local showOpenButton = requireOpenButton or (config.ShowOpenButton ~= false)
 	local openButtonListeners = {}
 	local winRestorePos = win.Position
 
 	local function setShowOpenButton(enabled)
 		enabled = enabled == true
+		if requireOpenButton then enabled = true end
 		if tornDown then
 			showOpenButton = enabled
 			return
@@ -4055,26 +4057,30 @@ function VantixUI:CreateWindow(config)
 			})
 		end
 
-		-- toggle for the floating "Open <Title>" button shown when minimized
+		-- toggle to hide the floating "Open <Title>" button shown when minimized (off by default, locked on mobile)
 		function Tab:AddOpenButtonToggle(opts)
 			opts = opts or {}
-			if opts.Default ~= nil then
-				setShowOpenButton(opts.Default)
+			local lockMsg = requireOpenButton and (opts.Locked or "Mobile devices need the on-screen menu button because there is no keyboard toggle key.") or opts.Locked
+			if not requireOpenButton and opts.Default ~= nil then
+				setShowOpenButton(not opts.Default)
+			elseif requireOpenButton then
+				setShowOpenButton(true)
 			end
 			local userCb = opts.Callback
 			local syncing = false
 			local toggleOpts = {
-				Title    = opts.Title or "On-Screen Menu Button",
-				Subtitle = opts.Subtitle or "Show the floating button when minimized (off = menu key only)",
-				Icon     = opts.Icon or "panel-top",
-				Default  = showOpenButton,
+				Title    = opts.Title or "Hide On-Screen Menu Button",
+				Subtitle = opts.Subtitle or "Hide the floating button when minimized (menu key only)",
+				Icon     = opts.Icon or "eye-off",
+				Default  = not showOpenButton,
+				Locked   = lockMsg,
 				Keybind  = opts.Keybind ~= nil and opts.Keybind or false,
 				KeyMode  = opts.KeyMode,
 				Tooltip  = opts.Tooltip,
-				Callback = function(state)
+				Callback = function(hidden)
 					if syncing then return end
-					setShowOpenButton(state)
-					if not state and not tornDown then
+					setShowOpenButton(not hidden)
+					if hidden and not requireOpenButton and not tornDown then
 						Window:Notify({
 							Title = TITLE,
 							Text = toggleKey and ("Open button hidden - press " .. toggleKey.Name .. " to toggle the menu") or "Open button hidden - set a UI Toggle Key to reopen the menu",
@@ -4082,14 +4088,15 @@ function VantixUI:CreateWindow(config)
 							Duration = 3,
 						})
 					end
-					if userCb then safeCall(userCb, state) end
+					if userCb then safeCall(userCb, hidden) end
 				end,
 			}
 			local tgl = self:AddToggle(toggleOpts)
-			table.insert(openButtonListeners, function(state)
-				if tgl:Get() ~= state then
+			table.insert(openButtonListeners, function(shown)
+				local hidden = not shown
+				if tgl:Get() ~= hidden then
 					syncing = true
-					tgl:Set(state)
+					tgl:Set(hidden)
 					syncing = false
 				end
 			end)

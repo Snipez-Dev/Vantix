@@ -338,8 +338,8 @@ SettingsTab:AddToggle({
 })
 
 local openBtnToggle = SettingsTab:AddOpenButtonToggle({
-	Title    = "On-Screen Menu Button",
-	Subtitle = "Show the floating button when minimized (off = menu key only)",
+	Title    = "Hide On-Screen Menu Button",
+	Subtitle = "Hide the floating button when minimized (menu key only)",
 })
 
 SettingsTab:AddSeparator()
@@ -369,7 +369,7 @@ cfg:RegisterElement("ESPColor",      espColor)
 cfg:RegisterElement("ChamsMaterial", materialDropdown)
 cfg:RegisterElement("ESPElements",   espElements)
 cfg:RegisterElement("UIKeybind",     uiKeybind)
-cfg:RegisterElement("OpenButton",    openBtnToggle)
+cfg:RegisterElement("HideOpenButton", openBtnToggle)
 cfg:RegisterElement("ZoomKey",       zoomKey)
 Window.ConfigManager:AddConfigSection(SettingsTab, cfg)
 
