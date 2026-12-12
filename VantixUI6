@@ -3,6 +3,8 @@ local TweenService = game:GetService("TweenService")
 local RunService   = game:GetService("RunService")
 local UIS          = game:GetService("UserInputService")
 local CoreGui      = game:GetService("CoreGui")
+local HttpService  = game:GetService("HttpService")
+local TextService  = game:GetService("TextService")
 
 -- autoexec can run before LocalPlayer/camera exist
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -16,8 +18,6 @@ while not camera do
 	workspace:GetPropertyChangedSignal("CurrentCamera"):Wait()
 	camera = workspace.CurrentCamera
 end
-
-local HttpService = game:GetService("HttpService")
 
 local PACK_URL = "https://raw.githubusercontent.com/Snipez-Dev/Vantix/refs/heads/main/ui-assets/pack.json"
 local CACHE = "VantixUI/assets1"
@@ -441,19 +441,58 @@ for k, v in pairs(THEMES.Vantix) do
 	K[k] = v
 end
 
-local themeUpdaters = {}
+local themeBuckets = {}
+local themeCustom = {}
 local updatersSincePrune = 0
--- notifications and dropdown rebuilds add updaters all the time, drop the dead ones now and then
+
 local function pruneThemeUpdaters()
-	local alive = {}
-	for _, item in ipairs(themeUpdaters) do
-		if not item.target or item.target.Parent then alive[#alive + 1] = item end
+	for key, list in pairs(themeBuckets) do
+		local n = 0
+		for i = 1, #list do
+			local item = list[i]
+			if item.inst and item.inst.Parent then
+				n += 1
+				list[n] = item
+			end
+		end
+		for i = n + 1, #list do list[i] = nil end
+		if n == 0 then themeBuckets[key] = nil end
 	end
-	themeUpdaters = alive
+	local n = 0
+	for i = 1, #themeCustom do
+		local item = themeCustom[i]
+		if not item.target or item.target.Parent then
+			n += 1
+			themeCustom[n] = item
+		end
+	end
+	for i = n + 1, #themeCustom do themeCustom[i] = nil end
 end
-local function registerThemeUpdater(callback, targetInstance, skipInitial)
-	table.insert(themeUpdaters, {cb = callback, target = targetInstance})
-	updatersSincePrune = updatersSincePrune + 1
+
+local function registerThemeProp(instObj, prop, colorKey)
+	local bucket = themeBuckets[colorKey]
+	if not bucket then
+		bucket = {}
+		themeBuckets[colorKey] = bucket
+	end
+	bucket[#bucket + 1] = { inst = instObj, prop = prop }
+	updatersSincePrune += 1
+	if updatersSincePrune >= 300 then
+		updatersSincePrune = 0
+		pruneThemeUpdaters()
+	end
+end
+
+local function registerThemeUpdater(callback, targetInstance, skipInitial, keys)
+	local keySet
+	if type(keys) == "table" then
+		keySet = {}
+		for _, k in ipairs(keys) do keySet[k] = true end
+	elseif type(keys) == "string" then
+		keySet = { [keys] = true }
+	end
+	themeCustom[#themeCustom + 1] = { cb = callback, target = targetInstance, keys = keySet }
+	updatersSincePrune += 1
 	if updatersSincePrune >= 300 then
 		updatersSincePrune = 0
 		pruneThemeUpdaters()
@@ -461,26 +500,80 @@ local function registerThemeUpdater(callback, targetInstance, skipInitial)
 	if not skipInitial then pcall(callback) end
 end
 
+local dirtyThemeKeys
+local allKeysFlag = false
 local function refreshThemeUpdaters()
-	local activeUpdaters = {}
-	for _, item in ipairs(themeUpdaters) do
-		local keep = true
-		if item.target then
-			if not item.target.Parent then
-				keep = false
+	local full = allKeysFlag or not dirtyThemeKeys
+	local keys = dirtyThemeKeys
+	dirtyThemeKeys = nil
+	allKeysFlag = false
+
+	if full then
+		for key, bucket in pairs(themeBuckets) do
+			local col = K[key]
+			local n = 0
+			for i = 1, #bucket do
+				local item = bucket[i]
+				if item.inst and item.inst.Parent then
+					n += 1
+					bucket[n] = item
+					item.inst[item.prop] = col
+				end
+			end
+			for i = n + 1, #bucket do bucket[i] = nil end
+			if n == 0 then themeBuckets[key] = nil end
+		end
+	else
+		for key in pairs(keys) do
+			local bucket = themeBuckets[key]
+			if bucket then
+				local col = K[key]
+				local n = 0
+				for i = 1, #bucket do
+					local item = bucket[i]
+					if item.inst and item.inst.Parent then
+						n += 1
+						bucket[n] = item
+						item.inst[item.prop] = col
+					end
+				end
+				for i = n + 1, #bucket do bucket[i] = nil end
+				if n == 0 then themeBuckets[key] = nil end
 			end
 		end
-		if keep then
-			table.insert(activeUpdaters, item)
-			pcall(item.cb)
+	end
+
+	local n = 0
+	for i = 1, #themeCustom do
+		local item = themeCustom[i]
+		if not item.target or item.target.Parent then
+			n += 1
+			themeCustom[n] = item
+			if full or not item.keys then
+				pcall(item.cb)
+			else
+				for k in pairs(keys) do
+					if item.keys[k] then
+						pcall(item.cb)
+						break
+					end
+				end
+			end
 		end
 	end
-	themeUpdaters = activeUpdaters
+	for i = n + 1, #themeCustom do themeCustom[i] = nil end
 end
 
 -- several theme/accent changes in one frame (dragging the accent picker) only repaint once
 local refreshQueued = false
-local function queueThemeRefresh()
+local function queueThemeRefresh(keys)
+	if keys == nil then
+		allKeysFlag = true
+		dirtyThemeKeys = nil
+	elseif not allKeysFlag then
+		dirtyThemeKeys = dirtyThemeKeys or {}
+		for _, k in ipairs(keys) do dirtyThemeKeys[k] = true end
+	end
 	if refreshQueued then return end
 	refreshQueued = true
 	task.defer(function()
@@ -496,7 +589,7 @@ local function setTheme(themeName)
 	for k, v in pairs(theme) do
 		K[k] = v
 	end
-	queueThemeRefresh()
+	queueThemeRefresh(nil)
 end
 
 local function shade(color, factor)
@@ -506,6 +599,7 @@ local function shade(color, factor)
 	return Color3.fromHSV(h, s, v)
 end
 
+local ACCENT_KEYS = { "white", "logoTop", "logoMid", "logoBot" }
 local function setAccentColor(color)
 	if typeof(color) ~= "Color3" then return end
 	if K.white == color and K.logoMid == color then return end
@@ -513,7 +607,7 @@ local function setAccentColor(color)
 	K.logoTop = shade(color, 1.35)
 	K.logoMid = color
 	K.logoBot = shade(color, 0.55)
-	queueThemeRefresh()
+	queueThemeRefresh(ACCENT_KEYS)
 end
 
 -- random letters for ScreenGui names, so there is no fixed name to look for
@@ -594,9 +688,7 @@ local function brd(p, col, thick)
 		ApplyStrokeMode=Enum.ApplyStrokeMode.Border,
 	},p)
 	if not color then
-		registerThemeUpdater(function()
-			stroke.Color = K[colorKey]
-		end, stroke, true)
+		registerThemeProp(stroke, "Color", colorKey)
 	end
 	return stroke
 end
@@ -623,9 +715,7 @@ local function frame(parent, p)
 		ClipsDescendants       = p.clip   or false,
 	}, parent)
 	if colorKey then
-		registerThemeUpdater(function()
-			f.BackgroundColor3 = K[colorKey]
-		end, f, true)
+		registerThemeProp(f, "BackgroundColor3", colorKey)
 	end
 	return f
 end
@@ -658,9 +748,7 @@ local function lbl(parent, p)
 		ZIndex                 = p.z      or 2,
 	}, parent)
 	if colorKey then
-		registerThemeUpdater(function()
-			l.TextColor3 = K[colorKey]
-		end, l, true)
+		registerThemeProp(l, "TextColor3", colorKey)
 	end
 	return l
 end
@@ -701,6 +789,7 @@ local function btn(parent, p)
 		Name                   = p.name   or "Btn",
 		ZIndex                 = p.z      or 3,
 	}, parent)
+	local watchKeys = (colorKey == "white" or tcKey == "white" or p.dynamicTheme) and { colorKey, tcKey, "white", "black", "sub", "raised", "bg" } or { colorKey, tcKey }
 	registerThemeUpdater(function()
 		local activeColorKey = b:GetAttribute("colorKey") or colorKey
 		local activeTcKey = b:GetAttribute("tcKey") or tcKey
@@ -708,7 +797,7 @@ local function btn(parent, p)
 			b.BackgroundColor3 = K[activeColorKey]
 			b.TextColor3 = K[activeTcKey]
 		end
-	end, b, true)
+	end, b, true, watchKeys)
 	return b
 end
 
@@ -734,9 +823,7 @@ local function img(parent, p)
 		ScaleType              = Enum.ScaleType.Fit,
 	}, parent)
 	if colorKey then
-		registerThemeUpdater(function()
-			i.ImageColor3 = K[colorKey]
-		end, i, true)
+		registerThemeProp(i, "ImageColor3", colorKey)
 	end
 	return i
 end
@@ -747,7 +834,7 @@ local function makeToggle(parent, initialState, guard)
 	local KNOB   = 18
 
 	local track = frame(parent,{
-		name="Track", color=K.raised,
+		name="Track", color=state and K.white or K.raised,
 		size=UDim2.new(0,TRACK_W,0,TRACK_H),
 		z=5,
 	})
@@ -755,24 +842,24 @@ local function makeToggle(parent, initialState, guard)
 	brd(track, "border", 1)
 
 	local knob = frame(track,{
-		name="Knob", color=K.white,
+		name="Knob", color=state and K.black or K.white,
 		size=UDim2.new(0,KNOB,0,KNOB),
-		pos=UDim2.new(0,3,0.5,0), anchor=Vector2.new(0,0.5),
+		pos=UDim2.new(0, state and TRACK_W - KNOB - 3 or 3, 0.5, 0), anchor=Vector2.new(0,0.5),
 		z=6,
 	})
 	rnd(knob,99)
 
 	local changedEvent = Instance.new("BindableEvent")
+	changedEvent.Parent = track
 
 	local function update(s, animate)
-		state=s
+		state = s
 		local tx = s and TRACK_W-KNOB-3 or 3
 		local tc = s and K.white or K.raised
 		local kc = s and K.black or K.white
 		if animate then
-			tw(knob,{Position=UDim2.new(0,tx,0.5,0)},0.18):Play()
+			tw(knob,{Position=UDim2.new(0,tx,0.5,0), BackgroundColor3=kc},0.18):Play()
 			tw(track,{BackgroundColor3=tc},0.18):Play()
-			tw(knob,{BackgroundColor3=kc},0.18):Play()
 		else
 			knob.Position=UDim2.new(0,tx,0.5,0)
 			track.BackgroundColor3=tc
@@ -782,7 +869,7 @@ local function makeToggle(parent, initialState, guard)
 
 	registerThemeUpdater(function()
 		update(state, false)
-	end, track)
+	end, track, true, { "white", "raised", "black" })
 
 	local tb = inst("TextButton",{
 		BackgroundTransparency=1, Text="",
@@ -816,6 +903,7 @@ local function makeSlider(parent, minV, maxV, defaultV)
 		name="SliderWrap", color=K.surface, trans=1,
 		size=UDim2.new(1,0,0,KNOB_S+10), z=5,
 	})
+	changedEvent.Parent = wrap
 
 	local track = frame(wrap,{
 		name="Track", colorKey="border",
@@ -934,13 +1022,12 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 
 	local function calcWidth(optsText)
 		local maxW = 140
-		local ts = game:GetService("TextService")
 		pcall(function()
 			for _, txt in ipairs(optsText) do
-				local b = ts:GetTextSize(txt, 13, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
+				local b = TextService:GetTextSize(txt, 13, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
 				if b.X + 44 > maxW then maxW = b.X + 44 end
 			end
-			local b2 = ts:GetTextSize(selected, 13, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
+			local b2 = TextService:GetTextSize(selected, 13, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
 			if b2.X + 44 > maxW then maxW = b2.X + 44 end
 		end)
 		return maxW
@@ -951,6 +1038,7 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 		name="DropdownWrap", colorKey="bg", trans=1,
 		size=UDim2.new(0,LIST_W,0,DROP_H), z=10,
 	})
+	changedEvent.Parent = wrap
 
 	local header = btn(wrap,{
 		name="DHead", text=selected, font=Enum.Font.BuilderSansMedium, size=13,
@@ -984,26 +1072,19 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 		ScrollingDirection=Enum.ScrollingDirection.Y,
 		CanvasSize=UDim2.new(0,0,0,0), AutomaticCanvasSize=Enum.AutomaticSize.Y
 	}, wrap)
-	registerThemeUpdater(function()
-		listFrame.BackgroundColor3 = K.raised
-		listFrame.ScrollBarImageColor3 = K.border
-	end, listFrame)
-	
+	registerThemeProp(listFrame, "BackgroundColor3", "raised")
+	registerThemeProp(listFrame, "ScrollBarImageColor3", "border")
+
+	local cachedScrollPad
 	local function setScrollPadding(extra)
-		local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
-		if scroll then
-			local padObj = scroll:FindFirstChildOfClass("UIPadding")
-			if padObj then
-				padObj.PaddingBottom = UDim.new(0, 18 + (extra or 0))
-			end
+		if cachedScrollPad == nil then
+			local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
+			cachedScrollPad = (scroll and scroll:FindFirstChildOfClass("UIPadding")) or false
+		end
+		if cachedScrollPad then
+			cachedScrollPad.PaddingBottom = UDim.new(0, 18 + (extra or 0))
 		end
 	end
-
-	wrap.AncestryChanged:Connect(function(_, newParent)
-		if not newParent then
-			listFrame:Destroy()
-		end
-	end)
 
 	rnd(listFrame,8)
 	local listStroke = brd(listFrame,"border",1)
@@ -1023,13 +1104,28 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 		tw(arrow,{Rotation=0},0.15,Enum.EasingStyle.Back):Play()
 		tw(listStroke,{Transparency=1},0.13):Play()
 		local t = tw(listFrame,{Size=UDim2.new(0,LIST_W,0,0),BackgroundTransparency=1},0.13)
-		t.Completed:Connect(function() if not open then listFrame.Visible = false end end)
+		t.Completed:Once(function() if not open then listFrame.Visible = false end end)
 		t:Play()
 	end
 
-	-- option buttons are only built while the list is open, player lists change on every join/leave
+	-- option buttons are only built when opened for the first time or when the options list actually changes
 	local dirty = true
+	local optEntries = {}
+	local function syncSelection()
+		if dirty then return end
+		for i = 1, #optEntries do
+			local item = optEntries[i]
+			local isSel = (item.opt == selected)
+			item.check.Visible = isSel
+			local tc = isSel and "white" or "sub"
+			item.btn:SetAttribute("tcKey", tc)
+			if not item.btn:GetAttribute("Hovered") then
+				item.btn.TextColor3 = K[tc]
+			end
+		end
+	end
 	local function populateOptions()
+		table.clear(optEntries)
 		for _, c in ipairs(listFrame:GetChildren()) do
 			if c:IsA("TextButton") then c:Destroy() end
 		end
@@ -1037,7 +1133,7 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 			local isSel = (opt == selected)
 			local ob = btn(listFrame,{
 				name="Opt_"..opt, text=opt, font=Enum.Font.BuilderSansMedium, size=13,
-				colorKey="raised", tcKey=isSel and "white" or "sub",
+				colorKey="raised", tcKey=isSel and "white" or "sub", dynamicTheme=true,
 				sz=UDim2.new(1,0,0,30), z=listZ+1,
 				xa=Enum.TextXAlignment.Left,
 			})
@@ -1051,6 +1147,7 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 				xa = Enum.TextXAlignment.Right,
 			})
 			check.Visible = isSel
+			optEntries[i] = { btn = ob, check = check, opt = opt }
 
 			ob.MouseEnter:Connect(function()
 				ob:SetAttribute("Hovered", true)
@@ -1064,13 +1161,13 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 			ob.MouseButton1Click:Connect(function()
 				selected = opt
 				header.Text = opt
+				syncSelection()
 				closeList()
 				changedEvent:Fire(selected)
-				dirty = true
 			end)
 		end
 	end
-	
+
 	local function refreshList()
 		if open then populateOptions(); dirty = false else dirty = true end
 	end
@@ -1105,7 +1202,7 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 				selected = opt
 			end
 			header.Text = selected
-			refreshList()
+			syncSelection()
 			changedEvent:Fire(selected)
 		end,
 		setOptions = function(newOpts)
@@ -1130,6 +1227,7 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart)
 			refreshList()
 			if open then
 				local targetH = math.min(210, #options * 30)
+				setScrollPadding(targetH)
 				tw(listFrame,{Size=UDim2.new(0,LIST_W,0,targetH)},0.18):Play()
 			end
 		end,
@@ -1176,13 +1274,12 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart)
 
 	local function calcWidth(optsText)
 		local maxW = 140
-		local ts = game:GetService("TextService")
 		pcall(function()
 			for _, txt in ipairs(optsText) do
-				local b = ts:GetTextSize(txt, 13, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
+				local b = TextService:GetTextSize(txt, 13, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
 				if b.X + 60 > maxW then maxW = b.X + 60 end
 			end
-			local b2 = ts:GetTextSize(getHeaderText(), 13, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
+			local b2 = TextService:GetTextSize(getHeaderText(), 13, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
 			if b2.X + 60 > maxW then maxW = b2.X + 60 end
 		end)
 		return maxW
@@ -1193,6 +1290,7 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart)
 		name="DropdownWrap", colorKey="bg", trans=1,
 		size=UDim2.new(0,LIST_W,0,DROP_H), z=10,
 	})
+	changedEvent.Parent = wrap
 
 	local header = btn(wrap,{
 		name="DHead", text=getHeaderText(), font=Enum.Font.BuilderSansMedium, size=13,
@@ -1226,26 +1324,19 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart)
 		ScrollingDirection=Enum.ScrollingDirection.Y,
 		CanvasSize=UDim2.new(0,0,0,0), AutomaticCanvasSize=Enum.AutomaticSize.Y
 	}, wrap)
-	registerThemeUpdater(function()
-		listFrame.BackgroundColor3 = K.raised
-		listFrame.ScrollBarImageColor3 = K.border
-	end, listFrame)
-	
+	registerThemeProp(listFrame, "BackgroundColor3", "raised")
+	registerThemeProp(listFrame, "ScrollBarImageColor3", "border")
+
+	local cachedScrollPad
 	local function setScrollPadding(extra)
-		local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
-		if scroll then
-			local padObj = scroll:FindFirstChildOfClass("UIPadding")
-			if padObj then
-				padObj.PaddingBottom = UDim.new(0, 18 + (extra or 0))
-			end
+		if cachedScrollPad == nil then
+			local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
+			cachedScrollPad = (scroll and scroll:FindFirstChildOfClass("UIPadding")) or false
+		end
+		if cachedScrollPad then
+			cachedScrollPad.PaddingBottom = UDim.new(0, 18 + (extra or 0))
 		end
 	end
-
-	wrap.AncestryChanged:Connect(function(_, newParent)
-		if not newParent then
-			listFrame:Destroy()
-		end
-	end)
 
 	rnd(listFrame,8)
 	local listStroke = brd(listFrame,"border",1)
@@ -1265,7 +1356,7 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart)
 		tw(arrow,{Rotation=0},0.15,Enum.EasingStyle.Back):Play()
 		tw(listStroke,{Transparency=1},0.13):Play()
 		local t = tw(listFrame,{Size=UDim2.new(0,LIST_W,0,0),BackgroundTransparency=1},0.13)
-		t.Completed:Connect(function() if not open then listFrame.Visible = false end end)
+		t.Completed:Once(function() if not open then listFrame.Visible = false end end)
 		t:Play()
 	end
 
@@ -1279,7 +1370,7 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart)
 			local isSel = not not selected[opt]
 			local ob = btn(listFrame,{
 				name="Opt_"..opt, text=opt, font=Enum.Font.BuilderSansMedium, size=13,
-				colorKey="raised", tcKey=isSel and "white" or "sub",
+				colorKey="raised", tcKey=isSel and "white" or "sub", dynamicTheme=true,
 				sz=UDim2.new(1,0,0,30), z=listZ+1,
 				xa=Enum.TextXAlignment.Left,
 			})
@@ -1378,6 +1469,7 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart)
 			refreshList()
 			if open then
 				local targetH = math.min(210, #options * 30)
+				setScrollPadding(targetH)
 				tw(listFrame,{Size=UDim2.new(0,LIST_W,0,targetH)},0.18):Play()
 			end
 			changedEvent:Fire(selected)
@@ -1409,6 +1501,7 @@ local function makeTextBox(parent, placeholder, defaultText)
 		Size = UDim2.new(0,160,0,32),
 		ZIndex = 10,
 	}, parent)
+	changedEvent.Parent = box
 	rnd(box,6)
 	brd(box,"border",1)
 	pad(box,8,8,0,0)
@@ -1421,11 +1514,9 @@ local function makeTextBox(parent, placeholder, defaultText)
 		changedEvent:Fire(box.Text, enterPressed)
 	end)
 
-	registerThemeUpdater(function()
-		box.BackgroundColor3 = K.bg
-		box.PlaceholderColor3 = K.muted
-		box.TextColor3 = K.text
-	end, box)
+	registerThemeProp(box, "BackgroundColor3", "bg")
+	registerThemeProp(box, "PlaceholderColor3", "muted")
+	registerThemeProp(box, "TextColor3", "text")
 
 	return {
 		frame = box,
@@ -1449,6 +1540,7 @@ local function makeColorPicker(parent, defaultColor, onOpenStart)
 		name="CPWrap", colorKey="bg", trans=1,
 		size=UDim2.new(0, 60, 0, PICKER_H), z=10,
 	})
+	changedEvent.Parent = wrap
 
 	local preview = btn(wrap, {
 		name="Preview", text="", color=col,
@@ -1463,24 +1555,19 @@ local function makeColorPicker(parent, defaultColor, onOpenStart)
 		ClipsDescendants=true,
 		Size=UDim2.new(0, PANEL_W, 0, PANEL_H), Position=UDim2.new(0, -130, 0, PICKER_H + 2), ZIndex=150,
 	}, wrap)
-	registerThemeUpdater(function() panel.BackgroundColor3 = K.raised end, panel)
+	registerThemeProp(panel, "BackgroundColor3", "raised")
 	local panelScale = inst("UIScale", { Scale = 0.92 }, panel)
 
+	local cachedScrollPad
 	local function setScrollPadding(extra)
-		local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
-		if scroll then
-			local padObj = scroll:FindFirstChildOfClass("UIPadding")
-			if padObj then
-				padObj.PaddingBottom = UDim.new(0, 18 + (extra or 0))
-			end
+		if cachedScrollPad == nil then
+			local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
+			cachedScrollPad = (scroll and scroll:FindFirstChildOfClass("UIPadding")) or false
+		end
+		if cachedScrollPad then
+			cachedScrollPad.PaddingBottom = UDim.new(0, 18 + (extra or 0))
 		end
 	end
-
-	wrap.AncestryChanged:Connect(function(_, newParent)
-		if not newParent then
-			panel:Destroy()
-		end
-	end)
 
 	rnd(panel, 8)
 	brd(panel, "border", 1)
@@ -1533,31 +1620,39 @@ local function makeColorPicker(parent, defaultColor, onOpenStart)
 	rnd(hexSwatch, 6)
 	brd(hexSwatch, "border", 1)
 
+	local lastHue = -1
 	local function updateColor(silence)
 		col = Color3.fromHSV(h, s, v)
 		preview.BackgroundColor3 = col
 		hexSwatch.BackgroundColor3 = col
-		svMap.BackgroundColor3 = Color3.fromHSV(h,1,1)
+		if h ~= lastHue then
+			lastHue = h
+			svMap.BackgroundColor3 = Color3.fromHSV(h,1,1)
+			hCursor.Position = UDim2.new(math.clamp(h,0,1), 0, 0.5, 0)
+		end
 		svCursor.Position = UDim2.new(math.clamp(s,0,1), 0, math.clamp(1-v,0,1), 0)
-		hCursor.Position = UDim2.new(math.clamp(h,0,1), 0, 0.5, 0)
 		if not silence then changedEvent:Fire(col) end
 	end
 	
 	local dragSV, dragH = false, false
 	
 	local function updateSV(inp)
-		local posX = math.clamp(inp.Position.X - svMap.AbsolutePosition.X, 0, svMap.AbsoluteSize.X)
-		local posY = math.clamp(inp.Position.Y - svMap.AbsolutePosition.Y, 0, svMap.AbsoluteSize.Y)
-		local ns = posX / svMap.AbsoluteSize.X
-		local nv = 1 - (posY / svMap.AbsoluteSize.Y)
+		local w, hh = svMap.AbsoluteSize.X, svMap.AbsoluteSize.Y
+		if w <= 0 or hh <= 0 then return end
+		local posX = math.clamp(inp.Position.X - svMap.AbsolutePosition.X, 0, w)
+		local posY = math.clamp(inp.Position.Y - svMap.AbsolutePosition.Y, 0, hh)
+		local ns = posX / w
+		local nv = 1 - (posY / hh)
 		if ns == s and nv == v then return end
 		s, v = ns, nv
 		updateColor()
 	end
 
 	local function updateH(inp)
-		local posX = math.clamp(inp.Position.X - hueTrack.AbsolutePosition.X, 0, hueTrack.AbsoluteSize.X)
-		local nh = posX / hueTrack.AbsoluteSize.X
+		local w = hueTrack.AbsoluteSize.X
+		if w <= 0 then return end
+		local posX = math.clamp(inp.Position.X - hueTrack.AbsolutePosition.X, 0, w)
+		local nh = posX / w
 		if nh == h then return end
 		h = nh
 		updateColor()
@@ -1600,7 +1695,7 @@ local function makeColorPicker(parent, defaultColor, onOpenStart)
 		setScrollPadding(0)
 		tw(panel,{GroupTransparency=1},0.12):Play()
 		local st = tw(panelScale,{Scale=0.92},0.12)
-		st.Completed:Connect(function() if not open then panel.Visible = false end end)
+		st.Completed:Once(function() if not open then panel.Visible = false end end)
 		st:Play()
 	end
 
@@ -1628,10 +1723,8 @@ local function makeColorPicker(parent, defaultColor, onOpenStart)
 	}, panel)
 	rnd(hexBox, 6)
 	brd(hexBox, "border", 1)
-	registerThemeUpdater(function()
-		hexBox.BackgroundColor3 = K.bg
-		hexBox.TextColor3 = K.text
-	end, hexBox)
+	registerThemeProp(hexBox, "BackgroundColor3", "bg")
+	registerThemeProp(hexBox, "TextColor3", "text")
 	
 	local function updateHex()
 		hexBox.Text = string.format("#%02X%02X%02X", math.floor(col.R*255+0.5), math.floor(col.G*255+0.5), math.floor(col.B*255+0.5))
@@ -1646,7 +1739,7 @@ local function makeColorPicker(parent, defaultColor, onOpenStart)
 		setValue = function(nc)
 			col = nc
 			h,s,v = col:ToHSV()
-			updateColor(false); updateHex()
+			updateColor(false)
 		end,
 		changed = changedEvent.Event,
 		close = closeCP
@@ -1704,7 +1797,7 @@ function VantixUI:CreateWindow(config)
 		for _, t in ipairs(allToggles) do
 			pcall(function()
 				if t:Get() then
-					t:Set(false)
+					if t._offNoAnim then t._offNoAnim() else t:Set(false) end
 				end
 			end)
 		end
@@ -1775,6 +1868,7 @@ function VantixUI:CreateWindow(config)
 		for _, c in ipairs(liveConns) do pcall(function() c:Disconnect() end) end
 		table.clear(liveConns)
 		for stop in pairs(activeDrags) do pcall(stop) end
+		pruneThemeUpdaters()
 	end
 	sg.Destroying:Connect(teardown)
 
@@ -1843,9 +1937,7 @@ function VantixUI:CreateWindow(config)
 	})
 	rnd(resizeCurve, 99)
 	local resizeStrk = inst("UIStroke", {Color=K.white, Thickness=3, Transparency=0.62}, resizeCurve)
-	registerThemeUpdater(function()
-		resizeStrk.Color = K.white
-	end, resizeStrk)
+	registerThemeProp(resizeStrk, "Color", "white")
 
 	-- drag handle under the window
 	local grabLine = frame(win,{
@@ -1944,7 +2036,7 @@ function VantixUI:CreateWindow(config)
 			ColorSequenceKeypoint.new(0.45,K.logoMid),
 			ColorSequenceKeypoint.new(1,   K.logoBot),
 		})
-	end, logoGrad)
+	end, logoGrad, true, { "logoTop", "logoMid", "logoBot" })
 
 	local loadSub=lbl(loadLayer,{
 		text=string.upper(TITLE),font=Enum.Font.BuilderSans,
@@ -2064,7 +2156,7 @@ function VantixUI:CreateWindow(config)
 	local pillTextPad = 14
 	local pillW = 156
 	pcall(function()
-		local w = game:GetService("TextService"):GetTextSize(pillText, 12, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30)).X
+		local w = TextService:GetTextSize(pillText, 12, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30)).X
 		pillW = math.max(140, w + 41 + pillTextX + pillTextPad)
 	end)
 
@@ -2203,7 +2295,7 @@ function VantixUI:CreateWindow(config)
 			Position = showOpenButton and savedMinPos or winRestorePos,
 			BackgroundTransparency = 1,
 		}, 0.25, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-		t.Completed:Connect(function()
+		t.Completed:Once(function()
 			win.Visible = false
 			win.ClipsDescendants = false
 			win.Position = winRestorePos
@@ -2240,7 +2332,7 @@ function VantixUI:CreateWindow(config)
 			Position = winRestorePos,
 			BackgroundTransparency = 0,
 		}, 0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
-		tr.Completed:Connect(function()
+		tr.Completed:Once(function()
 			win.ClipsDescendants = false
 			tw(outerGlow, {BackgroundTransparency=0.93}, 0.15):Play()
 			minimized = false
@@ -2255,7 +2347,7 @@ function VantixUI:CreateWindow(config)
 
 		if minOverlay.Visible then
 			local tp = tw(minOverlay, {Position = UDim2.new(savedMinPos.X.Scale, savedMinPos.X.Offset, savedMinPos.Y.Scale, savedMinPos.Y.Offset - 40)}, 0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-			tp.Completed:Connect(restoreWin)
+			tp.Completed:Once(restoreWin)
 			tp:Play()
 		else
 			restoreWin()
@@ -2384,11 +2476,9 @@ function VantixUI:CreateWindow(config)
 	rnd(searchBox, 6)
 	local searchStroke = brd(searchBox, "border", 1)
 	pad(searchBox, 10, 10, 0, 0)
-	registerThemeUpdater(function()
-		searchBox.BackgroundColor3 = K.bg
-		searchBox.PlaceholderColor3 = K.muted
-		searchBox.TextColor3 = K.text
-	end, searchBox)
+	registerThemeProp(searchBox, "BackgroundColor3", "bg")
+	registerThemeProp(searchBox, "PlaceholderColor3", "muted")
+	registerThemeProp(searchBox, "TextColor3", "text")
 
 	local searchOpen = false
 	local function paintSearchBtn()
@@ -2433,7 +2523,7 @@ function VantixUI:CreateWindow(config)
 			searchBox.TextEditable = false
 			searchBox.Text = ""
 			local t = tw(searchBox,{Size=UDim2.new(0,0,0,28)},0.15)
-			t.Completed:Connect(function()
+			t.Completed:Once(function()
 				if not searchOpen then searchBox.Visible = false; tagContainer.Visible = true end
 			end)
 			t:Play()
@@ -2462,7 +2552,21 @@ function VantixUI:CreateWindow(config)
 	end
 
 	local popTarget
-	local boundToggles = {}
+	local boundByKey = {}
+	local function registerToggleBind(bindObj, oldKey, newKey)
+		if oldKey and boundByKey[oldKey] then
+			local list = boundByKey[oldKey]
+			for i = #list, 1, -1 do
+				if list[i] == bindObj then table.remove(list, i); break end
+			end
+			if #list == 0 then boundByKey[oldKey] = nil end
+		end
+		if newKey and newKey ~= Enum.KeyCode.Unknown then
+			local list = boundByKey[newKey]
+			if not list then list = {}; boundByKey[newKey] = list end
+			list[#list + 1] = bindObj
+		end
+	end
 
 	local popBackdrop = inst("TextButton",{
 		Name="KeyPopBackdrop", BackgroundTransparency=1, Text="", AutoButtonColor=false,
@@ -2574,12 +2678,6 @@ function VantixUI:CreateWindow(config)
 		end)
 	end
 
-	local function keyMatches(key, inp)
-		if not key or key == Enum.KeyCode.Unknown then return false end
-		if key == Enum.UserInputType.MouseButton3 then return inp.UserInputType == key end
-		return inp.KeyCode == key
-	end
-
 	bind(UIS.InputBegan, function(inp)
 		if capturing then
 			if not popTarget then capturing = false return end
@@ -2600,13 +2698,18 @@ function VantixUI:CreateWindow(config)
 		end
 		local focused = UIS:GetFocusedTextBox()
 		if focused and not (focused == searchBox and not searchOpen) then return end
-		for _, t in ipairs(boundToggles) do
-			if keyMatches(t.getKey(), inp) then t.press(true) end
+		local list = boundByKey[inp.KeyCode] or (inp.UserInputType == Enum.UserInputType.MouseButton3 and boundByKey[inp.UserInputType])
+		if list then
+			for i = 1, #list do list[i].press(true) end
 		end
 	end)
 	bind(UIS.InputEnded, function(inp)
-		for _, t in ipairs(boundToggles) do
-			if t.getMode() == "Hold" and keyMatches(t.getKey(), inp) then t.press(false) end
+		local list = boundByKey[inp.KeyCode] or (inp.UserInputType == Enum.UserInputType.MouseButton3 and boundByKey[inp.UserInputType])
+		if list then
+			for i = 1, #list do
+				local t = list[i]
+				if t.getMode() == "Hold" then t.press(false) end
+			end
 		end
 	end)
 	local keyboardless = UIS.TouchEnabled and not UIS.KeyboardEnabled
@@ -2745,7 +2848,7 @@ function VantixUI:CreateWindow(config)
 				ColorSequenceKeypoint.new(0.45,K.logoMid),
 				ColorSequenceKeypoint.new(1,   K.logoBot),
 			})
-		end, bgImg)
+		end, bgImg, true, { "white", "logoTop", "logoMid", "logoBot" })
 
 		local bgScale = inst("UIScale",{Scale=1}, bgWrap)
 		local _baseContentW = WIN_W - contentX
@@ -2884,7 +2987,7 @@ function VantixUI:CreateWindow(config)
 		}, backdrop)
 		rnd(card,12)
 		brd(card,"borderHi",1)
-		registerThemeUpdater(function() card.BackgroundColor3 = K.bg end, card)
+		registerThemeProp(card, "BackgroundColor3", "bg")
 		local cardScale = inst("UIScale", {Scale=0.9}, card)
 		pad(card,18,18,18,18)
 		inst("UIListLayout",{
@@ -2955,7 +3058,7 @@ function VantixUI:CreateWindow(config)
 			tw(backdrop,{BackgroundTransparency=1},0.12):Play()
 			tw(card,{GroupTransparency=1},0.12):Play()
 			local st = tw(cardScale,{Scale=0.92},0.12)
-			st.Completed:Connect(function() backdrop:Destroy() end)
+			st.Completed:Once(function() backdrop:Destroy() end)
 			st:Play()
 
 			if confirmed then
@@ -3010,7 +3113,7 @@ function VantixUI:CreateWindow(config)
 		}, backdrop)
 		rnd(card,12)
 		brd(card,"borderHi",1)
-		registerThemeUpdater(function() card.BackgroundColor3 = K.bg end, card)
+		registerThemeProp(card, "BackgroundColor3", "bg")
 		local cardScale = inst("UIScale", {Scale=0.9}, card)
 		pad(card,18,18,18,18)
 		inst("UIListLayout",{
@@ -3081,7 +3184,7 @@ function VantixUI:CreateWindow(config)
 			tw(backdrop,{BackgroundTransparency=1},0.12):Play()
 			tw(card,{GroupTransparency=1},0.12):Play()
 			local st = tw(cardScale,{Scale=0.92},0.12)
-			st.Completed:Connect(function() backdrop:Destroy() end)
+			st.Completed:Once(function() backdrop:Destroy() end)
 			st:Play()
 
 			if confirmed then
@@ -3172,7 +3275,7 @@ function VantixUI:CreateWindow(config)
 			tw(backdrop,{BackgroundTransparency=1},0.12):Play()
 			tw(card,{GroupTransparency=1},0.12):Play()
 			local st = tw(cardScale,{Scale=0.92},0.12)
-			st.Completed:Connect(function() backdrop:Destroy() end)
+			st.Completed:Once(function() backdrop:Destroy() end)
 			st:Play()
 		end
 		okBtn.MouseButton1Click:Connect(close)
@@ -3216,9 +3319,7 @@ function VantixUI:CreateWindow(config)
 			AutomaticCanvasSize=Enum.AutomaticSize.Y,
 			ZIndex=6,
 		},tabContent)
-		registerThemeUpdater(function()
-			scroll.ScrollBarImageColor3 = K.border
-		end, scroll)
+		registerThemeProp(scroll, "ScrollBarImageColor3", "border")
 		pad(scroll,18,18,10,18)
 
 		inst("UIListLayout",{
@@ -3359,12 +3460,12 @@ function VantixUI:CreateWindow(config)
 
 		local function fitRow(r, ctrl)
 			local textX = r:GetAttribute("TextX") or ROW_PAD
+			local titleLbl = r:FindFirstChild("Title")
+			local subLbl = r:FindFirstChild("Sub")
 			local function apply()
-				local w = UDim2.new(1, -(textX + ctrl.Size.X.Offset + ROW_PAD + 10), 0, 0)
-				for _, n in ipairs({"Title", "Sub"}) do
-					local l = r:FindFirstChild(n)
-					if l then l.Size = UDim2.new(w.X.Scale, w.X.Offset, 0, l.Size.Y.Offset) end
-				end
+				local wOff = -(textX + ctrl.Size.X.Offset + ROW_PAD + 10)
+				if titleLbl then titleLbl.Size = UDim2.new(1, wOff, 0, titleLbl.Size.Y.Offset) end
+				if subLbl then subLbl.Size = UDim2.new(1, wOff, 0, subLbl.Size.Y.Offset) end
 			end
 			apply()
 			ctrl:GetPropertyChangedSignal("Size"):Connect(apply)
@@ -3495,29 +3596,31 @@ function VantixUI:CreateWindow(config)
 			local function refreshCtl()
 				local w = 44
 				if dots or spacer then w += 28 end
-				if chip then
+				if opts.Keybind ~= false and not keyboardless then
 					if bindKey then
+						if not chip then
+							chip = frame(ctl,{name="KeyChip", colorKey="bg", size=UDim2.new(0,30,0,20), z=10})
+							chip.LayoutOrder = 1
+							rnd(chip, 5)
+							brd(chip, "border", 1)
+							chipLbl = lbl(chip,{text="", size=11, colorKey="sub", xa=Enum.TextXAlignment.Center, z=11})
+						end
 						local txt = bindMode == "Hold" and ("Hold " .. keyName(bindKey)) or keyName(bindKey)
 						chipLbl.Text = txt
 						local tx = 30
-						pcall(function() tx = game:GetService("TextService"):GetTextSize(txt, 11, Enum.Font.BuilderSansMedium, Vector2.new(1000, 20)).X + 14 end)
+						pcall(function() tx = TextService:GetTextSize(txt, 11, Enum.Font.BuilderSansMedium, Vector2.new(1000, 20)).X + 14 end)
 						chip.Size = UDim2.new(0, tx, 0, 20)
 						chip.Visible = true
 						w += tx + 6
-					else
+					elseif chip then
 						chip.Visible = false
 					end
 				end
 				ctl.Size = UDim2.new(0, w, 0, 24)
 			end
 
+			keyChanged.Parent = ctl
 			if opts.Keybind ~= false and not keyboardless then
-				chip = frame(ctl,{name="KeyChip", colorKey="bg", size=UDim2.new(0,30,0,20), z=10})
-				chip.LayoutOrder = 1
-				rnd(chip, 5)
-				brd(chip, "border", 1)
-				chipLbl = lbl(chip,{text="", size=11, colorKey="sub", xa=Enum.TextXAlignment.Center, z=11})
-
 				dots = btn(ctl,{name="KeyMenu", text=lucide and "" or "...", size=13, colorKey="raised", tcKey="muted", trans=1, sz=UDim2.new(0,22,0,24), z=10})
 				dots.LayoutOrder = 3
 				rnd(dots, 6)
@@ -3540,7 +3643,9 @@ function VantixUI:CreateWindow(config)
 					getMode = function() return bindMode end,
 					setKey = function(k)
 						if k == Enum.KeyCode.Unknown then k = nil end
+						local prev = bindKey
 						bindKey = k
+						registerToggleBind(bindObj, prev, k)
 						refreshCtl()
 						keyChanged:Fire(k or Enum.KeyCode.Unknown)
 					end,
@@ -3557,7 +3662,7 @@ function VantixUI:CreateWindow(config)
 						end
 					end,
 				}
-				table.insert(boundToggles, bindObj)
+				if bindKey then registerToggleBind(bindObj, nil, bindKey) end
 				dots.MouseButton1Click:Connect(function() openKeyPop(bindObj, dots) end)
 			end
 			if spacer then
@@ -3594,6 +3699,10 @@ function VantixUI:CreateWindow(config)
 					if opts.Callback then
 						safeCall(opts.Callback, state)
 					end
+				end,
+				_offNoAnim = function()
+					if tog.getState() then tog.set(false, false) end
+					if opts.Callback then safeCall(opts.Callback, false) end
 				end,
 				Get = function()
 					return tog.getState()
@@ -3663,7 +3772,7 @@ function VantixUI:CreateWindow(config)
 
 			local btnText = opts.ButtonText or opts.Text or "Execute"
 			local bW = 70
-			pcall(function() bW = math.max(70, game:GetService("TextService"):GetTextSize(btnText, 12, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30)).X + 24) end)
+			pcall(function() bW = math.max(70, TextService:GetTextSize(btnText, 12, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30)).X + 24) end)
 
 			local ab = btn(r,{
 				text=btnText, font=Enum.Font.BuilderSansMedium, size=12,
@@ -3966,6 +4075,7 @@ function VantixUI:CreateWindow(config)
 				sz=UDim2.new(0,90,0,28),
 				pos=UDim2.new(1,-ROW_PAD,0.5,0), anchor=Vector2.new(1,0.5), z=10,
 			})
+			changedEvent.Parent = keyBtn
 			rnd(keyBtn,6)
 			brd(keyBtn,"border",1)
 			fitRow(r, keyBtn)
@@ -4159,7 +4269,7 @@ function VantixUI:CreateWindow(config)
 			ZIndex                 = 50,
 		}, nf)
 		rnd(outerGlow, 14)
-		registerThemeUpdater(function() outerGlow.BackgroundColor3 = K.white end, outerGlow)
+		registerThemeProp(outerGlow, "BackgroundColor3", "white")
 
 		local card = inst("CanvasGroup", {
 			Name                   = "Card",
@@ -4172,7 +4282,7 @@ function VantixUI:CreateWindow(config)
 			ZIndex                 = 52,
 		}, nf)
 		rnd(card, 10)
-		registerThemeUpdater(function() card.BackgroundColor3 = K.bg end, card)
+		registerThemeProp(card, "BackgroundColor3", "bg")
 
 		local stroke = inst("UIStroke", {
 			Color               = K.borderHi,
@@ -4180,7 +4290,7 @@ function VantixUI:CreateWindow(config)
 			Transparency        = 0.25,
 			ApplyStrokeMode     = Enum.ApplyStrokeMode.Border,
 		}, card)
-		registerThemeUpdater(function() stroke.Color = K.borderHi end, stroke)
+		registerThemeProp(stroke, "Color", "borderHi")
 
 		local cardScale = inst("UIScale", {Scale = 0.94}, card)
 
@@ -4192,7 +4302,7 @@ function VantixUI:CreateWindow(config)
 			ZIndex           = 54,
 		}, card)
 		rnd(accent, 2)
-		registerThemeUpdater(function() accent.BackgroundColor3 = K.white end, accent)
+		registerThemeProp(accent, "BackgroundColor3", "white")
 
 		local iconLoaded = opts.Icon and lucide and getLucide(opts.Icon, 18) ~= ""
 		local txtX = iconLoaded and 54 or 14
@@ -4208,7 +4318,7 @@ function VantixUI:CreateWindow(config)
 				ZIndex           = 54,
 			}, card)
 			rnd(iconBox, 7)
-			registerThemeUpdater(function() iconBox.BackgroundColor3 = K.raised end, iconBox)
+			registerThemeProp(iconBox, "BackgroundColor3", "raised")
 			img(iconBox, {
 				name="Ic", img=getLucide(opts.Icon, 18),
 				colorKey="white",
@@ -4231,7 +4341,7 @@ function VantixUI:CreateWindow(config)
 				Position       = UDim2.new(0, txtX, 0, 10),
 				ZIndex         = 53,
 			}, card)
-			registerThemeUpdater(function() tl.TextColor3 = K.text end, tl)
+			registerThemeProp(tl, "TextColor3", "text")
 
 			local sl = inst("TextLabel", {
 				BackgroundTransparency = 1,
@@ -4246,7 +4356,7 @@ function VantixUI:CreateWindow(config)
 				Position       = UDim2.new(0, txtX, 0, 30),
 				ZIndex         = 53,
 			}, card)
-			registerThemeUpdater(function() sl.TextColor3 = K.muted end, sl)
+			registerThemeProp(sl, "TextColor3", "muted")
 		else
 			local single = inst("TextLabel", {
 				BackgroundTransparency = 1,
@@ -4261,7 +4371,7 @@ function VantixUI:CreateWindow(config)
 				Position       = UDim2.new(0, txtX, 0, 0),
 				ZIndex         = 53,
 			}, card)
-			registerThemeUpdater(function() single.TextColor3 = K.text end, single)
+			registerThemeProp(single, "TextColor3", "text")
 		end
 
 		local xBtn = inst("TextButton", {
@@ -4276,7 +4386,7 @@ function VantixUI:CreateWindow(config)
 			AutoButtonColor        = false,
 			ZIndex                 = 55,
 		}, card)
-		registerThemeUpdater(function() xBtn.TextColor3 = K.sub end, xBtn)
+		registerThemeProp(xBtn, "TextColor3", "sub")
 		xBtn.MouseEnter:Connect(function() tw(xBtn, {TextColor3=K.text}, 0.08):Play() end)
 		xBtn.MouseLeave:Connect(function() tw(xBtn, {TextColor3=K.sub}, 0.08):Play() end)
 
@@ -4296,13 +4406,13 @@ function VantixUI:CreateWindow(config)
 			tw(outerGlow, {BackgroundTransparency=1, Position=UDim2.new(0, 29, 0, -5)}, 0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.In):Play()
 			tw(cardScale, {Scale=0.92}, 0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.In):Play()
 
-			fadeOut.Completed:Connect(function()
+			fadeOut.Completed:Once(function()
 				card.Visible = false
 				outerGlow.Visible = false
 				nf.ClipsDescendants = true
 				local shrink = tw(nf, {Size=UDim2.new(1, 0, 0, 0)}, 0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 				shrink:Play()
-				shrink.Completed:Connect(function() nf:Destroy() end)
+				shrink.Completed:Once(function() nf:Destroy() end)
 			end)
 		end
 
@@ -4378,7 +4488,11 @@ function VantixUI:CreateWindow(config)
 					shimF.BackgroundTransparency=0
 					local t0,dur=os.clock(),0.55
 					local conn
-					conn=RunService.Heartbeat:Connect(function()
+					conn = bind(RunService.Heartbeat, function()
+						if not shimF.Parent then
+							if conn then conn:Disconnect() end
+							return
+						end
 						local t=math.min((os.clock()-t0)/dur,1)
 						local e=t<.5 and 2*t*t or -1+(4-2*t)*t
 						shimG.Offset=Vector2.new(-1+e*2,(-1+e*2)*0.4)
@@ -4394,15 +4508,18 @@ function VantixUI:CreateWindow(config)
 
 	task.delay(2.2, reveal)
 
-	local HttpService = game:GetService("HttpService")
 	local files = isfolder and makefolder and writefile and readfile and isfile
+	local ensuredFolders = {}
 
 	local function ensureFolder(dir)
-		if not files then return end
+		if not files or ensuredFolders[dir] then return end
 		local built
 		for _, part in ipairs(string.split(dir, "/")) do
 			built = built and (built .. "/" .. part) or part
-			if not isfolder(built) then pcall(makefolder, built) end
+			if not ensuredFolders[built] then
+				if not isfolder(built) then pcall(makefolder, built) end
+				ensuredFolders[built] = true
+			end
 		end
 	end
 
@@ -4706,7 +4823,7 @@ function VantixUI:CreateNewWindow(config)
 	panel.AutomaticSize = Enum.AutomaticSize.Y
 	brd(panel, "border", 1)
 	rnd(panel, CORNER)
-	registerThemeUpdater(function() panel.BackgroundColor3 = K.bg end, panel)
+	registerThemeProp(panel, "BackgroundColor3", "bg")
 	inst("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, panel)
 	tw(panel, { GroupTransparency = 0 }, 0.22, Enum.EasingStyle.Quint):Play()
 
@@ -4722,7 +4839,7 @@ function VantixUI:CreateNewWindow(config)
 	}, header)
 	registerThemeUpdater(function()
 		headerGlint.Color = ColorSequence.new(K.white)
-	end, headerGlint)
+	end, headerGlint, true, "white")
 	frame(header, {
 		name = "Accent", colorKey = "white",
 		size = UDim2.new(1, 0, 0, 2), pos = UDim2.new(0, 0, 1, -2), z = 4,
@@ -5123,7 +5240,7 @@ function VantixUI:CreateNewWindow(config)
 			end
 		end
 		render(false)
-		registerThemeUpdater(function() render(false) end, track)
+		registerThemeUpdater(function() render(false) end, track, true, { "white", "border" })
 
 		row.MouseEnter:Connect(function() tw(row, { BackgroundColor3 = K.border }, 0.12):Play() end)
 		row.MouseLeave:Connect(function() tw(row, { BackgroundColor3 = K.surface }, 0.12):Play() end)
