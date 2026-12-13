@@ -644,6 +644,12 @@ local MOUSE1 = Enum.UserInputType.MouseButton1
 local MOUSE_MOVE = Enum.UserInputType.MouseMovement
 local TOUCH = Enum.UserInputType.Touch
 
+local virtualCursorState = {
+	locked = false,
+	screenPos = Vector2.zero,
+	guiPos = Vector2.zero,
+}
+
 -- global move/end listeners only exist while something is being dragged
 local function trackDrag(onMove, onEnd)
 	local moveConn, endConn
@@ -656,7 +662,19 @@ local function trackDrag(onMove, onEnd)
 	end
 	moveConn = UIS.InputChanged:Connect(function(inp)
 		local t = inp.UserInputType
-		if t == MOUSE_MOVE or t == TOUCH then onMove(inp) end
+		if t == MOUSE_MOVE then
+			if virtualCursorState.locked then
+				onMove({
+					Position = Vector3.new(virtualCursorState.guiPos.X, virtualCursorState.guiPos.Y, 0),
+					Delta = inp.Delta,
+					UserInputType = t,
+				})
+			else
+				onMove(inp)
+			end
+		elseif t == TOUCH then
+			onMove(inp)
+		end
 	end)
 	endConn = UIS.InputEnded:Connect(function(inp)
 		local t = inp.UserInputType
@@ -1889,11 +1907,15 @@ function VantixUI:CreateWindow(config)
 		activeDrags[stop] = true
 	end
 
+	local sinkGui, cursorSink, setCursorStep
 	-- X button, Destroy, re-exec: turn everything off
 	local tornDown = false
 	local function teardown()
 		if tornDown then return end
 		tornDown = true
+		if cursorSink then pcall(function() cursorSink.Visible = false end) end
+		if setCursorStep then pcall(setCursorStep, false) end
+		if sinkGui then pcall(function() sinkGui:Destroy() end) end
 		disableAllToggles()
 		closeVantixPanels()
 		for _, c in ipairs(liveConns) do pcall(function() c:Disconnect() end) end
@@ -1903,34 +1925,365 @@ function VantixUI:CreateWindow(config)
 	end
 	sg.Destroying:Connect(teardown)
 
-	
-	local cursorSink = inst("TextButton",{
-		Name="CursorSink", Modal=true, Text="", AutoButtonColor=false,
-		BackgroundTransparency=1, Size=UDim2.fromOffset(1,1),
-		Position=UDim2.fromOffset(-10,-10), Visible=false,
-	}, sg)
+	-- Separate lower ScreenGui (DisplayOrder = 997 < Main sg 999) so full-screen input sink blocks game clicks/shooting without covering Win
+	sinkGui = inst("ScreenGui",{
+		Name=randomName(), ResetOnSpawn=false,
+		IgnoreGuiInset=true, ZIndexBehavior=Enum.ZIndexBehavior.Sibling,
+		DisplayOrder=997, Enabled=false,
+	}, guiParent)
+	VantixPanels[#VantixPanels + 1] = sinkGui
 
-	
+	cursorSink = inst("TextButton",{
+		Name="CursorSink", Modal=true, Active=true, Text="", AutoButtonColor=false,
+		BackgroundTransparency=1, Size=UDim2.fromScale(1,1),
+		Position=UDim2.fromScale(0,0), ZIndex=1, Visible=false,
+	}, sinkGui)
+
+	-- Clean pointer cursor rendered above all Vantix panels when in first person or when a game locks/hides the mouse
+	local customCursor = frame(sg,{
+		name="VantixCustomCursor", trans=1,
+		size=UDim2.fromOffset(64, 64),
+		pos=UDim2.fromOffset(0, 0),
+		anchor=Vector2.new(0.5, 0.5),
+		z=9999,
+	})
+	customCursor.Visible = false
+	inst("ImageLabel",{
+		Name="Pointer",
+		BackgroundTransparency=1,
+		Image="rbxasset://textures/Cursors/KeyboardMouse/ArrowFarCursor.png",
+		ImageColor3=Color3.fromRGB(255, 255, 255),
+		Size=UDim2.fromScale(1, 1),
+		ZIndex=9999,
+	}, customCursor)
+
 	pcall(function() RunService:UnbindFromRenderStep("VantixUICursorFree") end)
-	-- only bound while the window is open, first person locks the mouse every frame
+	local GuiService = game:GetService("GuiService")
+	local CAS = game:GetService("ContextActionService")
+	local blockActionName = "VantixUIInputBlock_" .. sg.Name
 	local cursorBound = false
 	local cursorStepName = "VantixUICursorFree" .. sg.Name
-	local function setCursorStep(on)
+	local cursorConns = {}
+	local gameLocked = false
+	local ourIconHidden = false
+	local savedBeh, savedIcon = nil, nil
+	local consecutiveLockedFrames = 0
+	local virtualLocked = false
+	local vScreenPos = Vector2.zero
+	local gotDeltaThisFrame = false
+	local pressedVirtualBtn = nil
+
+	local function getCursorInset()
+		local ok, ins = pcall(function() return GuiService:GetGuiInset() end)
+		return (ok and ins) and ins or Vector2.zero
+	end
+
+	local function isFirstPersonCamera()
+		if player.CameraMode == Enum.CameraMode.LockFirstPerson then
+			return true
+		end
+		local cam = workspace.CurrentCamera
+		if cam and (cam.CFrame.Position - cam.Focus.Position).Magnitude < 1.5 then
+			return true
+		end
+		return false
+	end
+
+	local function isPointVisibleOnObj(obj, gx, gy, stopRoot)
+		local p = obj.AbsolutePosition
+		local s = obj.AbsoluteSize
+		if gx < p.X or gx > p.X + s.X or gy < p.Y or gy > p.Y + s.Y then
+			return false
+		end
+		local cur = obj
+		while cur and cur ~= stopRoot do
+			if cur:IsA("GuiObject") then
+				if not cur.Visible then return false end
+				if cur ~= obj and cur.ClipsDescendants then
+					local cp = cur.AbsolutePosition
+					local cs = cur.AbsoluteSize
+					if gx < cp.X or gx > cp.X + cs.X or gy < cp.Y or gy > cp.Y + cs.Y then
+						return false
+					end
+				end
+			elseif cur:IsA("ScreenGui") then
+				if not cur.Enabled then return false end
+			end
+			cur = cur.Parent
+		end
+		return true
+	end
+
+	local function findTopGuiAt(gx, gy, wantScroll)
+		local roots = { sg }
+		for _, panelSg in ipairs(VantixPanels) do
+			if panelSg and panelSg.Parent and panelSg ~= sg and panelSg ~= sinkGui and panelSg.Enabled then
+				table.insert(roots, panelSg)
+			end
+		end
+		local best, bestZ, bestOrder = nil, -1e9, -1
+		local seq = 0
+		for _, root in ipairs(roots) do
+			for _, d in ipairs(root:GetDescendants()) do
+				seq = seq + 1
+				if d ~= cursorSink and d ~= customCursor and not d:IsDescendantOf(customCursor) then
+					local match = wantScroll and d:IsA("ScrollingFrame") or (d:IsA("GuiButton") or d:IsA("TextBox"))
+					if match and d.Visible and d.Active and isPointVisibleOnObj(d, gx, gy, root) then
+						local z = d.ZIndex
+						if z > bestZ or (z == bestZ and seq > bestOrder) then
+							best, bestZ, bestOrder = d, z, seq
+						end
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	local function syncVirtualPos(pos)
+		local curVp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1920, 1080)
+		vScreenPos = Vector2.new(
+			math.clamp(pos.X, 0, math.max(1, curVp.X - 2)),
+			math.clamp(pos.Y, 0, math.max(1, curVp.Y - 2))
+		)
+		local inset = getCursorInset()
+		virtualCursorState.screenPos = vScreenPos
+		virtualCursorState.guiPos = vScreenPos - inset
+		if customCursor.Visible then
+			customCursor.Position = UDim2.fromOffset(math.floor(vScreenPos.X + 0.5), math.floor(vScreenPos.Y + 0.5))
+		end
+	end
+
+	local function hideCustomCursorAndRestoreIcon()
+		customCursor.Visible = false
+		if ourIconHidden then
+			ourIconHidden = false
+			pcall(function() UIS.OverrideMouseIconBehavior = Enum.OverrideMouseIconBehavior.None end)
+			pcall(function()
+				UIS.MouseIconEnabled = (savedIcon ~= nil) and savedIcon or true
+			end)
+		end
+	end
+
+	local function stepCursor()
+		if not cursorBound or tornDown then return end
+		if MOBILE then
+			customCursor.Visible = false
+			return
+		end
+		if GuiService.MenuIsOpen then
+			if sinkGui then sinkGui.Enabled = false end
+			virtualLocked = false
+			virtualCursorState.locked = false
+			hideCustomCursorAndRestoreIcon()
+			return
+		end
+		if sinkGui and not sinkGui.Enabled then sinkGui.Enabled = true end
+
+		local beh = UIS.MouseBehavior
+		local behLocked = (beh == Enum.MouseBehavior.LockCenter or beh == Enum.MouseBehavior.LockCurrentPosition)
+		local iconDisabledByGame = (not ourIconHidden) and (not UIS.MouseIconEnabled)
+
+		if behLocked or iconDisabledByGame then
+			if not gameLocked then
+				savedBeh = behLocked and beh or (savedBeh or Enum.MouseBehavior.Default)
+				if iconDisabledByGame then
+					savedIcon = false
+				elseif savedIcon == nil then
+					savedIcon = UIS.MouseIconEnabled
+				end
+			end
+			gameLocked = true
+		end
+
+		local fpNow = isFirstPersonCamera()
+		if fpNow and savedBeh == nil then
+			savedBeh = beh
+			savedIcon = UIS.MouseIconEnabled
+		end
+
+		if behLocked then
+			consecutiveLockedFrames = consecutiveLockedFrames + 1
+		else
+			consecutiveLockedFrames = 0
+		end
+
+		if gameLocked or fpNow then
+			pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
+		end
+
+		if (gameLocked or fpNow) and consecutiveLockedFrames >= 2 then
+			if not virtualLocked then
+				virtualLocked = true
+				virtualCursorState.locked = true
+				local curLoc = UIS:GetMouseLocation()
+				if curLoc.X <= 1 and curLoc.Y <= 1 then
+					local curVp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1920, 1080)
+					curLoc = curVp * 0.5
+				end
+				syncVirtualPos(curLoc)
+			else
+				if not gotDeltaThisFrame then
+					local d = UIS:GetMouseDelta()
+					if d.X ~= 0 or d.Y ~= 0 then
+						syncVirtualPos(vScreenPos + d)
+					end
+				end
+			end
+			gotDeltaThisFrame = false
+		else
+			if virtualLocked then
+				virtualLocked = false
+				virtualCursorState.locked = false
+			end
+			syncVirtualPos(UIS:GetMouseLocation())
+		end
+
+		local wantsCustom = (config.CustomCursor ~= false) and (config.CustomCursor == true or gameLocked or fpNow or virtualLocked)
+		if wantsCustom then
+			customCursor.Position = UDim2.fromOffset(math.floor(vScreenPos.X + 0.5), math.floor(vScreenPos.Y + 0.5))
+			customCursor.Visible = true
+			ourIconHidden = true
+			pcall(function() UIS.MouseIconEnabled = false end)
+			pcall(function() UIS.OverrideMouseIconBehavior = Enum.OverrideMouseIconBehavior.ForceHide end)
+		else
+			hideCustomCursorAndRestoreIcon()
+		end
+	end
+
+	setCursorStep = function(on)
 		if on == cursorBound then return end
 		cursorBound = on
 		if on then
-			RunService:BindToRenderStep(cursorStepName, Enum.RenderPriority.Camera.Value + 1, function()
-				local cam = workspace.CurrentCamera
-				if cam and (cam.CFrame.Position - cam.Focus.Position).Magnitude < 1 then
-					UIS.MouseBehavior = Enum.MouseBehavior.Default
-					UIS.MouseIconEnabled = true
+			gameLocked = false
+			savedBeh = nil
+			savedIcon = nil
+			consecutiveLockedFrames = 0
+			virtualLocked = false
+			virtualCursorState.locked = false
+			gotDeltaThisFrame = false
+			pressedVirtualBtn = nil
+
+			local initBeh = UIS.MouseBehavior
+			local initIcon = UIS.MouseIconEnabled
+			if initBeh ~= Enum.MouseBehavior.Default or not initIcon or isFirstPersonCamera() then
+				savedBeh = initBeh
+				savedIcon = initIcon
+				if initBeh ~= Enum.MouseBehavior.Default or not initIcon then
+					gameLocked = true
 				end
-			end)
+			end
+
+			RunService:BindToRenderStep(cursorStepName, Enum.RenderPriority.Last.Value + 10, stepCursor)
+			if not MOBILE then
+				pcall(function()
+					CAS:BindActionAtPriority(
+						blockActionName,
+						function()
+							if GuiService.MenuIsOpen or not cursorBound then
+								return Enum.ContextActionResult.Pass
+							end
+							return Enum.ContextActionResult.Sink
+						end,
+						false,
+						Enum.ContextActionPriority.High.Value + 50000,
+						Enum.UserInputType.MouseButton1,
+						Enum.UserInputType.MouseButton2,
+						Enum.UserInputType.MouseButton3,
+						Enum.UserInputType.MouseWheel
+					)
+				end)
+			end
+			table.insert(cursorConns, RunService.RenderStepped:Connect(stepCursor))
+			table.insert(cursorConns, UIS:GetPropertyChangedSignal("MouseBehavior"):Connect(function()
+				if cursorBound and not GuiService.MenuIsOpen and UIS.MouseBehavior ~= Enum.MouseBehavior.Default then
+					if not gameLocked then
+						savedBeh = UIS.MouseBehavior
+						if savedIcon == nil then savedIcon = ourIconHidden and false or UIS.MouseIconEnabled end
+					end
+					gameLocked = true
+					pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
+				end
+			end))
+			table.insert(cursorConns, UIS:GetPropertyChangedSignal("MouseIconEnabled"):Connect(function()
+				if cursorBound and not GuiService.MenuIsOpen and not ourIconHidden and not UIS.MouseIconEnabled then
+					gameLocked = true
+					savedIcon = false
+				end
+			end))
+			table.insert(cursorConns, UIS.InputChanged:Connect(function(inp)
+				if not virtualLocked or GuiService.MenuIsOpen then return end
+				if inp.UserInputType == MOUSE_MOVE then
+					if inp.Delta.X ~= 0 or inp.Delta.Y ~= 0 then
+						gotDeltaThisFrame = true
+						syncVirtualPos(vScreenPos + Vector2.new(inp.Delta.X, inp.Delta.Y))
+					end
+				elseif inp.UserInputType == Enum.UserInputType.MouseWheel then
+					local sc = findTopGuiAt(virtualCursorState.guiPos.X, virtualCursorState.guiPos.Y, true)
+					if sc then
+						local maxY = math.max(0, sc.AbsoluteCanvasSize.Y - sc.AbsoluteWindowSize.Y)
+						sc.CanvasPosition = Vector2.new(sc.CanvasPosition.X, math.clamp(sc.CanvasPosition.Y - inp.Position.Z * 48, 0, maxY))
+					end
+				end
+			end))
+			table.insert(cursorConns, UIS.InputBegan:Connect(function(inp)
+				if not virtualLocked or GuiService.MenuIsOpen or inp.UserInputType ~= MOUSE1 then return end
+				local target = findTopGuiAt(virtualCursorState.guiPos.X, virtualCursorState.guiPos.Y, false)
+				if target then
+					if target:IsA("TextBox") then
+						pcall(function() target:CaptureFocus() end)
+					elseif target:IsA("GuiButton") then
+						pressedVirtualBtn = target
+						if typeof(firesignal) == "function" then
+							pcall(firesignal, target.MouseButton1Down, virtualCursorState.guiPos.X, virtualCursorState.guiPos.Y)
+						end
+					end
+				end
+			end))
+			table.insert(cursorConns, UIS.InputEnded:Connect(function(inp)
+				if inp.UserInputType ~= MOUSE1 or not pressedVirtualBtn then return end
+				local btn = pressedVirtualBtn
+				pressedVirtualBtn = nil
+				if not virtualLocked then return end
+				local cur = findTopGuiAt(virtualCursorState.guiPos.X, virtualCursorState.guiPos.Y, false)
+				if typeof(firesignal) == "function" then
+					pcall(firesignal, btn.MouseButton1Up, virtualCursorState.guiPos.X, virtualCursorState.guiPos.Y)
+					if cur == btn then
+						pcall(firesignal, btn.MouseButton1Click)
+						pcall(firesignal, btn.Activated)
+					end
+				end
+			end))
+			stepCursor()
 		else
+			pcall(function() CAS:UnbindAction(blockActionName) end)
 			pcall(function() RunService:UnbindFromRenderStep(cursorStepName) end)
+			for _, c in ipairs(cursorConns) do pcall(function() c:Disconnect() end) end
+			table.clear(cursorConns)
+			virtualLocked = false
+			virtualCursorState.locked = false
+			consecutiveLockedFrames = 0
+			pressedVirtualBtn = nil
+			local hadGameLock = gameLocked
+			local restoreBeh = savedBeh
+			local restoreIcon = savedIcon
+			gameLocked = false
+			savedBeh, savedIcon = nil, nil
+			customCursor.Visible = false
+			if ourIconHidden then
+				ourIconHidden = false
+				pcall(function() UIS.OverrideMouseIconBehavior = Enum.OverrideMouseIconBehavior.None end)
+				pcall(function()
+					UIS.MouseIconEnabled = (restoreIcon ~= nil) and restoreIcon or true
+				end)
+			end
+			if hadGameLock and restoreBeh ~= nil then
+				pcall(function() UIS.MouseBehavior = restoreBeh end)
+			end
 		end
 	end
 	cursorSink:GetPropertyChangedSignal("Visible"):Connect(function()
+		if sinkGui then sinkGui.Enabled = cursorSink.Visible end
 		setCursorStep(cursorSink.Visible)
 	end)
 	sg.Destroying:Connect(function() setCursorStep(false) end)
@@ -1941,6 +2294,7 @@ function VantixUI:CreateWindow(config)
 		pos=UDim2.new(0.5,0,0.5,0), anchor=Vector2.new(0.5,0.5),
 		z=2,
 	})
+	win.Active = true
 	brd(win, "border", 1)
 	rnd(win, 10)
 
