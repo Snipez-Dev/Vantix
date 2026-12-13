@@ -1013,21 +1013,68 @@ local function sameList(a, b)
 	return true
 end
 
-local function elevateAncestors(node, highZ)
-	local saved = {}
-	local cur = node
-	while cur and cur:IsA("GuiObject") and not cur:IsA("ScrollingFrame") do
-		table.insert(saved, { obj = cur, z = cur.ZIndex })
-		cur.ZIndex = highZ
-		cur = cur.Parent
+local function mountFloatingPopup(popup, anchor, getSize, onAutoClose)
+	local followConn, destroyBound
+	local cachedInset
+	local function getInset(sg)
+		if not sg or not sg.IgnoreGuiInset then return 0 end
+		if cachedInset == nil then
+			cachedInset = 0
+			pcall(function() cachedInset = game:GetService("GuiService"):GetGuiInset().Y end)
+		end
+		return cachedInset
 	end
-	return function()
-		for _, item in ipairs(saved) do
-			if item.obj and item.obj.Parent then
-				item.obj.ZIndex = item.z
+	local function place()
+		local sg = popup.Parent
+		if not (sg and sg:IsA("ScreenGui")) then return end
+		if not anchor.Parent or not anchor.Visible then
+			if onAutoClose then onAutoClose() end
+			return
+		end
+		local scroller = anchor:FindFirstAncestorOfClass("ScrollingFrame")
+		local ap, as = anchor.AbsolutePosition, anchor.AbsoluteSize
+		if scroller then
+			local sp, ss = scroller.AbsolutePosition, scroller.AbsoluteSize
+			local cy = ap.Y + as.Y * 0.5
+			if cy < sp.Y or cy > sp.Y + ss.Y then
+				if onAutoClose then onAutoClose() end
+				return
 			end
 		end
+		local popW, popH = getSize()
+		local vp = camera.ViewportSize
+		local insetY = getInset(sg)
+		local x = math.clamp(ap.X + as.X - popW, 6, math.max(6, vp.X - popW - 6))
+		local screenBottom = ap.Y + as.Y + insetY
+		local screenTop = ap.Y + insetY
+		local openUp = (screenBottom + 2 + popH > vp.Y - 6) and (screenTop - 2 - popH >= 6 or screenTop > vp.Y - screenBottom)
+		local y = openUp and math.max(6, screenTop - popH - 2) or math.min(math.max(6, vp.Y - popH - 6), screenBottom + 2)
+		popup.AnchorPoint = Vector2.zero
+		popup.Position = UDim2.fromOffset(x, y)
 	end
+	return {
+		attach = function()
+			local sg = anchor:FindFirstAncestorOfClass("ScreenGui")
+			if sg and popup.Parent ~= sg then
+				popup.Parent = sg
+				popup.ZIndex = 420
+				if not destroyBound then
+					destroyBound = true
+					anchor.Destroying:Connect(function()
+						if popup and popup.Parent then popup:Destroy() end
+					end)
+				end
+			end
+			place()
+			if not followConn then
+				followConn = anchor:GetPropertyChangedSignal("AbsolutePosition"):Connect(place)
+			end
+		end,
+		detach = function()
+			if followConn then followConn:Disconnect(); followConn = nil end
+		end,
+		reposition = place,
+	}
 end
 
 local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
@@ -1110,17 +1157,6 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
 	registerThemeProp(listFrame, "BackgroundColor3", "raised")
 	registerThemeProp(listFrame, "ScrollBarImageColor3", "border")
 
-	local cachedScrollPad
-	local function setScrollPadding(extra)
-		if cachedScrollPad == nil then
-			local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
-			cachedScrollPad = (scroll and scroll:FindFirstChildOfClass("UIPadding")) or false
-		end
-		if cachedScrollPad then
-			cachedScrollPad.PaddingBottom = UDim.new(0, 18 + (extra or 0))
-		end
-	end
-
 	rnd(listFrame,8)
 	local listStroke = brd(listFrame,"border",1)
 	listFrame.Visible = false
@@ -1131,17 +1167,19 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
 		Padding=UDim.new(0,0),
 	}, listFrame)
 
-	local restoreZ
+	local floater
 	local function closeList()
 		open = false
-		if restoreZ then restoreZ(); restoreZ = nil end
-		setScrollPadding(0)
+		if floater then floater.detach() end
 		tw(arrow,{Rotation=0},0.15,Enum.EasingStyle.Back):Play()
 		tw(listStroke,{Transparency=1},0.13):Play()
 		local t = tw(listFrame,{Size=UDim2.new(0,popW,0,0),BackgroundTransparency=1},0.13)
 		t.Completed:Once(function() if not open then listFrame.Visible = false end end)
 		t:Play()
 	end
+	floater = mountFloatingPopup(listFrame, wrap, function()
+		return popW, math.min(210, #options * 30)
+	end, closeList)
 
 	-- option buttons are only built when opened for the first time or when the options list actually changes
 	local dirty = true
@@ -1212,13 +1250,12 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
 		open = not open
 		if open then
 			if dirty then populateOptions(); dirty = false end
-			restoreZ = elevateAncestors(parent, 110)
 			popW = math.max(LIST_W, 136)
+			floater.attach()
 			listFrame.Visible = true
 			listFrame.BackgroundTransparency = 1
 			listStroke.Transparency = 1
 			local targetH = math.min(210, #options * 30)
-			setScrollPadding(targetH)
 			tw(listFrame,{Size=UDim2.new(0,popW,0,targetH),BackgroundTransparency=0},0.16,Enum.EasingStyle.Quint):Play()
 			tw(listStroke,{Transparency=0},0.16):Play()
 			tw(arrow,{Rotation=180},0.18,Enum.EasingStyle.Back):Play()
@@ -1263,7 +1300,7 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
 			refreshList()
 			if open then
 				local targetH = math.min(210, #options * 30)
-				setScrollPadding(targetH)
+				floater.reposition()
 				tw(listFrame,{Size=UDim2.new(0,popW,0,targetH)},0.18):Play()
 			end
 		end,
@@ -1366,17 +1403,6 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart, 
 	registerThemeProp(listFrame, "BackgroundColor3", "raised")
 	registerThemeProp(listFrame, "ScrollBarImageColor3", "border")
 
-	local cachedScrollPad
-	local function setScrollPadding(extra)
-		if cachedScrollPad == nil then
-			local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
-			cachedScrollPad = (scroll and scroll:FindFirstChildOfClass("UIPadding")) or false
-		end
-		if cachedScrollPad then
-			cachedScrollPad.PaddingBottom = UDim.new(0, 18 + (extra or 0))
-		end
-	end
-
 	rnd(listFrame,8)
 	local listStroke = brd(listFrame,"border",1)
 	listFrame.Visible = false
@@ -1387,17 +1413,19 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart, 
 		Padding=UDim.new(0,0),
 	}, listFrame)
 
-	local restoreZ
+	local floater
 	local function closeList()
 		open = false
-		if restoreZ then restoreZ(); restoreZ = nil end
-		setScrollPadding(0)
+		if floater then floater.detach() end
 		tw(arrow,{Rotation=0},0.15,Enum.EasingStyle.Back):Play()
 		tw(listStroke,{Transparency=1},0.13):Play()
 		local t = tw(listFrame,{Size=UDim2.new(0,popW,0,0),BackgroundTransparency=1},0.13)
 		t.Completed:Once(function() if not open then listFrame.Visible = false end end)
 		t:Play()
 	end
+	floater = mountFloatingPopup(listFrame, wrap, function()
+		return popW, math.min(210, #options * 30)
+	end, closeList)
 
 	-- option buttons are only built while the list is open, player lists change on every join/leave
 	local dirty = true
@@ -1452,13 +1480,12 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart, 
 		open = not open
 		if open then
 			if dirty then populateOptions(); dirty = false end
-			restoreZ = elevateAncestors(parent, 110)
 			popW = math.max(LIST_W, 136)
+			floater.attach()
 			listFrame.Visible = true
 			listFrame.BackgroundTransparency = 1
 			listStroke.Transparency = 1
 			local targetH = math.min(210, #options * 30)
-			setScrollPadding(targetH)
 			tw(listFrame,{Size=UDim2.new(0,popW,0,targetH),BackgroundTransparency=0},0.16,Enum.EasingStyle.Quint):Play()
 			tw(listStroke,{Transparency=0},0.16):Play()
 			tw(arrow,{Rotation=180},0.18,Enum.EasingStyle.Back):Play()
@@ -1509,7 +1536,7 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart, 
 			refreshList()
 			if open then
 				local targetH = math.min(210, #options * 30)
-				setScrollPadding(targetH)
+				floater.reposition()
 				tw(listFrame,{Size=UDim2.new(0,popW,0,targetH)},0.18):Play()
 			end
 			changedEvent:Fire(selected)
@@ -1597,17 +1624,6 @@ local function makeColorPicker(parent, defaultColor, onOpenStart)
 	}, wrap)
 	registerThemeProp(panel, "BackgroundColor3", "raised")
 	local panelScale = inst("UIScale", { Scale = 0.92 }, panel)
-
-	local cachedScrollPad
-	local function setScrollPadding(extra)
-		if cachedScrollPad == nil then
-			local scroll = parent:FindFirstAncestorOfClass("ScrollingFrame")
-			cachedScrollPad = (scroll and scroll:FindFirstChildOfClass("UIPadding")) or false
-		end
-		if cachedScrollPad then
-			cachedScrollPad.PaddingBottom = UDim.new(0, 18 + (extra or 0))
-		end
-	end
 
 	rnd(panel, 8)
 	brd(panel, "border", 1)
@@ -1730,26 +1746,27 @@ local function makeColorPicker(parent, defaultColor, onOpenStart)
 	end)
 	wrap.Destroying:Connect(stopDrag)
 	
-	local restoreZ
+	local floater
 	local function closeCP()
 		open = false
-		if restoreZ then restoreZ(); restoreZ = nil end
-		setScrollPadding(0)
+		if floater then floater.detach() end
 		tw(panel,{GroupTransparency=1},0.12):Play()
 		local st = tw(panelScale,{Scale=0.92},0.12)
 		st.Completed:Once(function() if not open then panel.Visible = false end end)
 		st:Play()
 	end
+	floater = mountFloatingPopup(panel, wrap, function()
+		return PANEL_W, PANEL_H
+	end, closeCP)
 
 	preview.MouseButton1Click:Connect(function()
 		if not open and onOpenStart then pcall(onOpenStart) end
 		open = not open
 		if open then
-			restoreZ = elevateAncestors(parent, 110)
+			floater.attach()
 			panel.Visible = true
 			panel.GroupTransparency = 1
 			panelScale.Scale = 0.92
-			setScrollPadding(PANEL_H)
 			tw(panel,{GroupTransparency=0},0.16,Enum.EasingStyle.Quint):Play()
 			tw(panelScale,{Scale=1},0.2,Enum.EasingStyle.Back):Play()
 		else
