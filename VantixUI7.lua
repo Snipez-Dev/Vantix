@@ -6106,18 +6106,98 @@ function VantixUI:CreateESPPreview(config)
 		ChamsOutlineColor = Color3.fromRGB(255, 255, 255),
 		ChamsFillTransparency = 0.5,
 		ChamsOutlineTransparency = 0,
+		ChamsMaterial = "Neon",
+		Arrow = false,
+		ArrowColor = Color3.fromRGB(255, 80, 80),
+		Sound = false,
+		SoundColor = Color3.fromRGB(255, 80, 80),
 		AutoRotate = config.AutoRotate == true,
 		DragRotate = config.DragRotate ~= false,
 	}
 
+	local soundOuter = inst("Frame", {
+		Name = "SoundOuter", BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(44, 14),
+		Visible = false, ZIndex = 11,
+	}, overlay)
+	rnd(soundOuter, 99)
+	local soundOuterStroke = brd(soundOuter, Color3.fromRGB(255, 80, 80), 1.5)
+	soundOuterStroke.Transparency = 0.15
+
+	local soundInner = inst("Frame", {
+		Name = "SoundInner", BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(24, 8),
+		Visible = false, ZIndex = 11,
+	}, overlay)
+	rnd(soundInner, 99)
+	local soundInnerStroke = brd(soundInner, Color3.fromRGB(255, 80, 80), 1.2)
+	soundInnerStroke.Transparency = 0.4
+
+	local arrowArm1, arrowArm2 = makeLine(14), makeLine(14)
+	arrowArm1.AnchorPoint = Vector2.new(0.5, 0.5)
+	arrowArm2.AnchorPoint = Vector2.new(0.5, 0.5)
+
+	local customElements, customPool = {}, {}
+	local function getCustomSlot(id)
+		local s = customPool[id]
+		if s then return s end
+		local holder = inst("Frame", {
+			Name = "Custom_" .. tostring(id),
+			BorderSizePixel = 0,
+			BackgroundColor3 = Color3.fromRGB(16, 16, 22),
+			BackgroundTransparency = 1,
+			Visible = false,
+			ZIndex = 13,
+			ClipsDescendants = true,
+		}, overlay)
+		local cr = rnd(holder, 4)
+		local st = brd(holder, Color3.new(1, 1, 1), 1)
+		st.Enabled = false
+		local barFill = inst("Frame", {
+			Name = "BarFill",
+			BorderSizePixel = 0,
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			Size = UDim2.fromScale(1, 1),
+			Visible = false,
+			ZIndex = 13,
+		}, holder)
+		rnd(barFill, 3)
+		local txt = inst("TextLabel", {
+			Name = "Label",
+			BackgroundTransparency = 1,
+			AutoLocalize = false,
+			Font = Enum.Font.BuilderSansBold,
+			TextSize = 10,
+			Text = "",
+			TextColor3 = Color3.new(1, 1, 1),
+			TextStrokeColor3 = Color3.new(0, 0, 0),
+			TextStrokeTransparency = 0.35,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = 14,
+		}, holder)
+		s = { Holder = holder, Corner = cr, Stroke = st, BarFill = barFill, Label = txt }
+		customPool[id] = s
+		return s
+	end
+
 	local rig, rigParts, isR15, camDist = nil, {}, true, 12
 	local origAppearance, savedClothing = {}, {}
-	local chamsActive, lastChamsCol = false, nil
+	local chamsActive, lastChamsCol, lastChamsMat = false, nil, nil
 	local yaw = 0
 	local dirty = true
 
-	local function applyChamsState(on, col)
+	local function resolveMaterial(matVal)
+		if typeof(matVal) == "EnumItem" then return matVal end
+		if type(matVal) == "string" and Enum.Material[matVal] then
+			return Enum.Material[matVal]
+		end
+		return Enum.Material.Neon
+	end
+
+	local function applyChamsState(on, col, matVal)
 		if not rig then return end
+		local matEnum = resolveMaterial(matVal)
 		if on then
 			for _, c in ipairs(savedClothing) do
 				if c.Parent then c.Parent = nil end
@@ -6125,7 +6205,7 @@ function VantixUI:CreateESPPreview(config)
 			for p in pairs(origAppearance) do
 				if p.Parent then
 					p.Color = col
-					p.Material = Enum.Material.Neon
+					p.Material = matEnum
 				end
 			end
 		else
@@ -6141,6 +6221,7 @@ function VantixUI:CreateESPPreview(config)
 		end
 		chamsActive = on
 		lastChamsCol = col
+		lastChamsMat = matEnum
 	end
 
 	local function bindRig(model)
@@ -6196,6 +6277,7 @@ function VantixUI:CreateESPPreview(config)
 		if bMin.X < math.huge then
 			local center = (bMin + bMax) * 0.5
 			local bodyH = math.clamp(bMax.Y - bMin.Y, 4.4, 8)
+			local bodyW = math.clamp(bMax.X - bMin.X, 2.5, 6.5)
 			local rotFix = CFrame.identity
 			local hrp = rig:FindFirstChild("HumanoidRootPart") or rig:FindFirstChild("Torso") or rig:FindFirstChild("UpperTorso")
 			if hrp and hrp:IsA("BasePart") then
@@ -6210,9 +6292,12 @@ function VantixUI:CreateESPPreview(config)
 					d.CFrame = rotFix * (CFrame.new(-center) * d.CFrame)
 				end
 			end
-			camDist = math.clamp(((bodyH * 0.5) / math.tan(math.rad(vpCam.FieldOfView * 0.5))) * 1.56, 9, 16)
+			local tanHalfFov = math.tan(math.rad(vpCam.FieldOfView * 0.5))
+			local distH = (bodyH * 0.5) / tanHalfFov * 1.78
+			local distW = (bodyW * 0.5) / (tanHalfFov * 0.72) * 1.95
+			camDist = math.clamp(math.max(distH, distW), 10.5, 19.5)
 		else
-			camDist = 12
+			camDist = 13.5
 		end
 		highlight.Adornee = rig
 		dirty = true
@@ -6449,8 +6534,150 @@ function VantixUI:CreateESPPreview(config)
 			toolLbl.TextColor3 = state.ToolColor
 			toolLbl.Position = UDim2.fromOffset(cx - 80, botY)
 			toolLbl.Visible = true
+			botY = botY + 13
 		else
 			toolLbl.Visible = false
+		end
+
+		-- Custom ESP elements layout (Top / Bottom / Left / Right)
+		for _, slot in pairs(customPool) do
+			slot.Holder.Visible = false
+		end
+		local buckets = { Top = {}, Bottom = {}, Left = {}, Right = {} }
+		for id, el in pairs(customElements) do
+			if el and el.Visible ~= false then
+				local posKey = el.Position
+				if not buckets[posKey] then posKey = "Right" end
+				table.insert(buckets[posKey], el)
+			end
+		end
+		for _, list in pairs(buckets) do
+			if #list > 1 then
+				table.sort(list, function(a, b)
+					local oa, ob = a.Order or 0, b.Order or 0
+					if oa ~= ob then return oa < ob end
+					return tostring(a.Id) < tostring(b.Id)
+				end)
+			end
+		end
+
+		local function layoutCustomItem(el, xPos, yPos, align)
+			local slot = getCustomSlot(el.Id)
+			local style = el.Style or "Text"
+			local col = typeof(el.Color) == "Color3" and el.Color or Color3.new(1, 1, 1)
+			local text = tostring(el.Text or "")
+			local tSize = el.TextSize or ((align == "Left" or align == "Right") and 10 or 11)
+			local font = (style == "Badge") and Enum.Font.BuilderSansBold or Enum.Font.BuilderSansMedium
+			slot.Label.Font = font
+			slot.Label.TextSize = tSize
+			slot.Label.Text = text
+			slot.Label.TextColor3 = col
+			local bounds = TextService:GetTextSize(text, tSize, font, Vector2.new(vw, 32))
+			local padX = (style == "Badge") and 10 or 4
+			local itemH = (style == "Bar") and (text ~= "" and 16 or 7) or (style == "Badge" and (tSize + 5) or (tSize + 2))
+			local maxAllowedW = vw - 8
+			local itemW = math.min(maxAllowedW, math.max((style == "Bar" and 48 or 18), bounds.X + padX))
+
+			if style == "Badge" then
+				slot.Holder.BackgroundColor3 = typeof(el.BgColor) == "Color3" and el.BgColor or Color3.fromRGB(16, 16, 22)
+				slot.Holder.BackgroundTransparency = type(el.BgTransparency) == "number" and el.BgTransparency or 0.2
+				slot.Corner.CornerRadius = UDim.new(0, 4)
+				slot.Stroke.Enabled = true
+				slot.Stroke.Color = col
+				slot.Stroke.Transparency = 0.35
+				slot.BarFill.Visible = false
+				slot.Label.Visible = true
+				slot.Label.TextXAlignment = Enum.TextXAlignment.Center
+			elseif style == "Bar" then
+				slot.Holder.BackgroundColor3 = typeof(el.BgColor) == "Color3" and el.BgColor or Color3.fromRGB(14, 14, 18)
+				slot.Holder.BackgroundTransparency = type(el.BgTransparency) == "number" and el.BgTransparency or 0.25
+				slot.Corner.CornerRadius = UDim.new(0, 3)
+				slot.Stroke.Enabled = true
+				slot.Stroke.Color = Color3.new(0, 0, 0)
+				slot.Stroke.Transparency = 0.2
+				local ratio = math.clamp(type(el.Value) == "number" and el.Value or 1, 0, 1)
+				slot.BarFill.BackgroundColor3 = col
+				slot.BarFill.Size = UDim2.new(ratio, 0, 0, text ~= "" and 3 or itemH)
+				slot.BarFill.Position = UDim2.new(0, 0, 1, -(text ~= "" and 3 or itemH))
+				slot.BarFill.Visible = true
+				slot.Label.Visible = text ~= ""
+				slot.Label.Size = UDim2.new(1, 0, 1, -3)
+				slot.Label.TextXAlignment = Enum.TextXAlignment.Center
+			else
+				slot.Holder.BackgroundTransparency = 1
+				slot.Stroke.Enabled = false
+				slot.BarFill.Visible = false
+				slot.Label.Visible = true
+				slot.Label.Size = UDim2.fromScale(1, 1)
+				slot.Label.TextXAlignment = (align == "Right") and Enum.TextXAlignment.Left
+					or ((align == "Left") and Enum.TextXAlignment.Right or Enum.TextXAlignment.Center)
+			end
+
+			local finalX = xPos
+			if align == "Center" then
+				finalX = math.clamp(math.floor(xPos - itemW * 0.5), 3, math.max(3, vw - itemW - 3))
+			elseif align == "Left" then
+				finalX = math.max(3, xPos - itemW)
+			else
+				finalX = math.min(xPos, math.max(3, vw - itemW - 3))
+			end
+			slot.Holder.Position = UDim2.fromOffset(finalX, math.clamp(yPos, 2, math.max(2, vh - itemH - 2)))
+			slot.Holder.Size = UDim2.fromOffset(itemW, itemH)
+			slot.Holder.Visible = true
+			return itemH
+		end
+
+		local curTopY = state.Name and (math.max(2, minY - 17) - 2) or (minY - 2)
+		for _, el in ipairs(buckets.Top) do
+			local style = el.Style or "Text"
+			local tSize = el.TextSize or 11
+			local itemH = (style == "Bar") and (el.Text ~= "" and 16 or 7) or (style == "Badge" and (tSize + 5) or (tSize + 2))
+			curTopY = curTopY - itemH
+			layoutCustomItem(el, cx, curTopY, "Center")
+			curTopY = curTopY - 2
+		end
+
+		local curBotY = botY
+		for _, el in ipairs(buckets.Bottom) do
+			local hUsed = layoutCustomItem(el, cx, curBotY, "Center")
+			curBotY = curBotY + hUsed + 2
+		end
+
+		local curRightY = minY
+		local rightX = maxX + 6
+		for _, el in ipairs(buckets.Right) do
+			local hUsed = layoutCustomItem(el, rightX, curRightY, "Right")
+			curRightY = curRightY + hUsed + 3
+		end
+
+		local curLeftY = minY
+		local leftEndX = minX - (state.HealthBar and 10 or 6)
+		for _, el in ipairs(buckets.Left) do
+			local hUsed = layoutCustomItem(el, leftEndX, curLeftY, "Left")
+			curLeftY = curLeftY + hUsed + 3
+		end
+
+		if state.Sound then
+			local sc = state.SoundColor or state.BoxColor
+			soundOuter.Position = UDim2.fromOffset(cx, maxY - 2)
+			soundInner.Position = UDim2.fromOffset(cx, maxY - 2)
+			soundOuterStroke.Color = sc
+			soundInnerStroke.Color = sc
+			soundOuter.Visible = true
+			soundInner.Visible = true
+		else
+			soundOuter.Visible = false
+			soundInner.Visible = false
+		end
+
+		if state.Arrow then
+			local ac = state.ArrowColor or state.BoxColor
+			local ax, ay = vw - 18, 22
+			setLine2D(arrowArm1, ax - 7, ay - 5, ax + 2, ay, 2, ac)
+			setLine2D(arrowArm2, ax - 7, ay + 5, ax + 2, ay, 2, ac)
+		else
+			arrowArm1.Visible = false
+			arrowArm2.Visible = false
 		end
 
 		local headPart = rig:FindFirstChild("Head")
@@ -6499,8 +6726,9 @@ function VantixUI:CreateESPPreview(config)
 			for i = 1, 14 do skelLines[i].Visible = false end
 		end
 
-		if state.Chams ~= chamsActive or (state.Chams and state.ChamsFillColor ~= lastChamsCol) then
-			applyChamsState(state.Chams, state.ChamsFillColor)
+		local wantMat = resolveMaterial(state.ChamsMaterial)
+		if state.Chams ~= chamsActive or (state.Chams and (state.ChamsFillColor ~= lastChamsCol or wantMat ~= lastChamsMat)) then
+			applyChamsState(state.Chams, state.ChamsFillColor, wantMat)
 		end
 		highlight.Enabled = state.Chams
 		if state.Chams then
@@ -6605,18 +6833,87 @@ function VantixUI:CreateESPPreview(config)
 		if typeof(col) == "Color3" then state.HeadDotColor = col end
 		dirty = true
 	end
-	function Preview:SetChams(on, fillCol, outlineCol, fillTrans, outlineTrans)
+	function Preview:SetChams(on, fillCol, outlineCol, fillTrans, outlineTrans, matName)
 		if on ~= nil then state.Chams = on == true end
 		if typeof(fillCol) == "Color3" then state.ChamsFillColor = fillCol end
 		if typeof(outlineCol) == "Color3" then state.ChamsOutlineColor = outlineCol end
 		if type(fillTrans) == "number" then state.ChamsFillTransparency = math.clamp(fillTrans, 0, 1) end
 		if type(outlineTrans) == "number" then state.ChamsOutlineTransparency = math.clamp(outlineTrans, 0, 1) end
+		if matName ~= nil then state.ChamsMaterial = matName end
+		dirty = true
+	end
+	function Preview:SetArrow(on, col)
+		if on ~= nil then state.Arrow = on == true end
+		if typeof(col) == "Color3" then state.ArrowColor = col end
+		dirty = true
+	end
+	function Preview:SetSound(on, col)
+		if on ~= nil then state.Sound = on == true end
+		if typeof(col) == "Color3" then state.SoundColor = col end
+		dirty = true
+	end
+	function Preview:SetCustomElement(id, opts)
+		local key = tostring(id or (type(opts) == "table" and (opts.Id or opts.Name)) or "")
+		if key == "" then return end
+		if opts == nil or opts == false then
+			customElements[key] = nil
+		elseif type(opts) == "table" then
+			local entry = customElements[key] or { Id = key }
+			for k, v in pairs(opts) do
+				entry[k] = v
+			end
+			entry.Id = key
+			if entry.Visible == nil then entry.Visible = true end
+			customElements[key] = entry
+		elseif type(opts) == "string" then
+			customElements[key] = { Id = key, Text = opts, Visible = true }
+		end
+		dirty = true
+	end
+	Preview.AddCustomElement = Preview.SetCustomElement
+	function Preview:RemoveCustomElement(id)
+		if id ~= nil then
+			customElements[tostring(id)] = nil
+			dirty = true
+		end
+	end
+	function Preview:ClearCustomElements()
+		table.clear(customElements)
+		dirty = true
+	end
+	function Preview:SetCustomElements(listOrMap)
+		table.clear(customElements)
+		if type(listOrMap) == "table" then
+			if #listOrMap > 0 then
+				for i, el in ipairs(listOrMap) do
+					if type(el) == "table" then
+						local key = tostring(el.Id or el.Name or ("item_" .. i))
+						local copy = table.clone(el)
+						copy.Id = key
+						if copy.Order == nil then copy.Order = i end
+						if copy.Visible == nil then copy.Visible = true end
+						customElements[key] = copy
+					end
+				end
+			else
+				for key, el in pairs(listOrMap) do
+					if type(el) == "table" then
+						local copy = table.clone(el)
+						copy.Id = tostring(key)
+						if copy.Visible == nil then copy.Visible = true end
+						customElements[copy.Id] = copy
+					end
+				end
+			end
+		end
 		dirty = true
 	end
 	function Preview:Update(tbl)
 		if type(tbl) ~= "table" then return end
 		for k, v in pairs(tbl) do
-			if state[k] ~= nil or k == "BoxFillColor" or k == "HealthColor" then
+			if k == "CustomElements" then
+				self:SetCustomElements(v)
+			elseif state[k] ~= nil or k == "BoxFillColor" or k == "HealthColor" then
 				state[k] = v
 			end
 		end
