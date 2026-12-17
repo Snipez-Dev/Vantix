@@ -1116,19 +1116,27 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
 	local MAX_W = maxWidth or 134
 	local LIST_W = 104
 
-	local function calcWidth(optsText)
-		local maxW = 96
+	local function calcWidths(optsText)
+		local headW = 96
+		local popMaxW = 140
 		pcall(function()
 			for _, txt in ipairs(optsText) do
-				local b = TextService:GetTextSize(txt, 12, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
-				if b.X + 36 > maxW then maxW = b.X + 36 end
+				local bHead = TextService:GetTextSize(txt, 12, Enum.Font.BuilderSansMedium, Vector2.new(10000, 30))
+				if bHead.X + 36 > headW then headW = bHead.X + 36 end
+				local bPop = TextService:GetTextSize(txt, 13, Enum.Font.BuilderSansMedium, Vector2.new(10000, 30))
+				if bPop.X + 48 > popMaxW then popMaxW = bPop.X + 48 end
 			end
-			local b2 = TextService:GetTextSize(selected, 12, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
-			if b2.X + 36 > maxW then maxW = b2.X + 36 end
+			local b2 = TextService:GetTextSize(selected, 12, Enum.Font.BuilderSansMedium, Vector2.new(10000, 30))
+			if b2.X + 36 > headW then headW = b2.X + 36 end
+			local b2Pop = TextService:GetTextSize(selected, 13, Enum.Font.BuilderSansMedium, Vector2.new(10000, 30))
+			if b2Pop.X + 48 > popMaxW then popMaxW = b2Pop.X + 48 end
 		end)
-		return math.clamp(maxW, 96, MAX_W)
+		local listW = math.clamp(headW, 96, MAX_W)
+		local vpMax = math.max(240, ((camera and camera.ViewportSize.X) or 1920) - 24)
+		return listW, math.min(math.max(listW, popMaxW), vpMax)
 	end
-	LIST_W = calcWidth(options)
+	local popW = 140
+	LIST_W, popW = calcWidths(options)
 
 	local wrap = frame(parent,{
 		name="DropdownWrap", colorKey="bg", trans=1,
@@ -1161,7 +1169,6 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
 	end
 
 	local listZ = 150
-	local popW = math.max(LIST_W, 136)
 	local listFrame = inst("ScrollingFrame",{
 		Name="DList", BackgroundColor3=K.raised, BorderSizePixel=0,
 		Size=UDim2.new(0,popW,0,0), Position=UDim2.new(1,0,0,DROP_H+2), AnchorPoint=Vector2.new(1,0),
@@ -1266,7 +1273,8 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
 		open = not open
 		if open then
 			if dirty then populateOptions(); dirty = false end
-			popW = math.max(LIST_W, 136)
+			LIST_W, popW = calcWidths(options)
+			wrap.Size = UDim2.new(0, LIST_W, 0, DROP_H)
 			floater.attach()
 			listFrame.Visible = true
 			listFrame.BackgroundTransparency = 1
@@ -1310,8 +1318,7 @@ local function makeDropdown(parent, options, defaultIdx, onOpenStart, maxWidth)
 				header.Text = selected
 				changedEvent:Fire(selected)
 			end
-			LIST_W = calcWidth(options)
-			popW = math.max(LIST_W, 136)
+			LIST_W, popW = calcWidths(options)
 			wrap.Size = UDim2.new(0, LIST_W, 0, DROP_H)
 			refreshList()
 			if open then
@@ -1362,19 +1369,25 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart, 
 		end
 	end
 
-	local function calcWidth(optsText)
-		local maxW = 96
+	local function calcWidths(optsText)
+		local headW = 96
+		local popMaxW = 140
 		pcall(function()
 			for _, txt in ipairs(optsText) do
-				local b = TextService:GetTextSize(txt, 12, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
-				if b.X + 42 > maxW then maxW = b.X + 42 end
+				local bHead = TextService:GetTextSize(txt, 12, Enum.Font.BuilderSansMedium, Vector2.new(10000, 30))
+				if bHead.X + 42 > headW then headW = bHead.X + 42 end
+				local bPop = TextService:GetTextSize(txt, 13, Enum.Font.BuilderSansMedium, Vector2.new(10000, 30))
+				if bPop.X + 48 > popMaxW then popMaxW = bPop.X + 48 end
 			end
-			local b2 = TextService:GetTextSize(getHeaderText(), 12, Enum.Font.BuilderSansMedium, Vector2.new(1000, 30))
-			if b2.X + 42 > maxW then maxW = b2.X + 42 end
+			local b2 = TextService:GetTextSize(getHeaderText(), 12, Enum.Font.BuilderSansMedium, Vector2.new(10000, 30))
+			if b2.X + 42 > headW then headW = b2.X + 42 end
 		end)
-		return math.clamp(maxW, 96, MAX_W)
+		local listW = math.clamp(headW, 96, MAX_W)
+		local vpMax = math.max(240, ((camera and camera.ViewportSize.X) or 1920) - 24)
+		return listW, math.min(math.max(listW, popMaxW), vpMax)
 	end
-	LIST_W = calcWidth(options)
+	local popW = 140
+	LIST_W, popW = calcWidths(options)
 
 	local wrap = frame(parent,{
 		name="DropdownWrap", colorKey="bg", trans=1,
@@ -1407,7 +1420,6 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart, 
 	end
 
 	local listZ = 150
-	local popW = math.max(LIST_W, 136)
 	local listFrame = inst("ScrollingFrame",{
 		Name="DList", BackgroundColor3=K.raised, BorderSizePixel=0,
 		Size=UDim2.new(0,popW,0,0), Position=UDim2.new(1,0,0,DROP_H+2), AnchorPoint=Vector2.new(1,0),
@@ -1496,7 +1508,8 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart, 
 		open = not open
 		if open then
 			if dirty then populateOptions(); dirty = false end
-			popW = math.max(LIST_W, 136)
+			LIST_W, popW = calcWidths(options)
+			wrap.Size = UDim2.new(0, LIST_W, 0, DROP_H)
 			floater.attach()
 			listFrame.Visible = true
 			listFrame.BackgroundTransparency = 1
@@ -1546,8 +1559,7 @@ local function makeMultiDropdown(parent, options, defaultSelected, onOpenStart, 
 			end
 			selected = newSelected
 			header.Text = getHeaderText()
-			LIST_W = calcWidth(options)
-			popW = math.max(LIST_W, 136)
+			LIST_W, popW = calcWidths(options)
 			wrap.Size = UDim2.new(0, LIST_W, 0, DROP_H)
 			refreshList()
 			if open then
