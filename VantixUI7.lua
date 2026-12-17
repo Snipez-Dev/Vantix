@@ -1853,6 +1853,233 @@ local function closeVantixPanels()
 	table.clear(VantixPanels)
 end
 
+-- hide executor Drawing.new ESP objects when they overlap visible VantixUI windows/popups
+local registerDrawingOcclusion
+do
+	local function segIntersectsRect(x1, y1, x2, y2, rx1, ry1, rx2, ry2)
+		if math.max(x1, x2) < rx1 or math.min(x1, x2) > rx2 or math.max(y1, y2) < ry1 or math.min(y1, y2) > ry2 then
+			return false
+		end
+		if (x1 >= rx1 and x1 <= rx2 and y1 >= ry1 and y1 <= ry2) or (x2 >= rx1 and x2 <= rx2 and y2 >= ry1 and y2 <= ry2) then
+			return true
+		end
+		local dx, dy = x2 - x1, y2 - y1
+		local t0, t1 = 0, 1
+		local function clip(p, q)
+			if p == 0 then return q >= 0 end
+			local r = q / p
+			if p < 0 then
+				if r > t1 then return false end
+				if r > t0 then t0 = r end
+			else
+				if r < t0 then return false end
+				if r < t1 then t1 = r end
+			end
+			return true
+		end
+		return clip(-dx, x1 - rx1) and clip(dx, rx2 - x1) and clip(-dy, y1 - ry1) and clip(dy, ry2 - y1)
+	end
+
+	local function isEntryOccluded(e, rects)
+		local n = #rects
+		if n == 0 then return false end
+		local k = e.kind
+		if k == "Line" then
+			local a, b = e.from, e.to
+			if not (a and b) then return false end
+			for i = 1, n do
+				local r = rects[i]
+				if segIntersectsRect(a.X, a.Y, b.X, b.Y, r[1], r[2], r[3], r[4]) then return true end
+			end
+			return false
+		elseif k == "Square" then
+			local p, s = e.pos, e.size
+			if not (p and s) then return false end
+			local x1, y1, x2, y2 = p.X, p.Y, p.X + s.X, p.Y + s.Y
+			for i = 1, n do
+				local r = rects[i]
+				if x2 >= r[1] and x1 <= r[3] and y2 >= r[2] and y1 <= r[4] then return true end
+			end
+			return false
+		elseif k == "Text" then
+			local p = e.pos
+			if not p then return false end
+			local x, y = p.X, p.Y
+			for i = 1, n do
+				local r = rects[i]
+				if x >= r[1] - 8 and x <= r[3] + 8 and y >= r[2] - 6 and y <= r[4] + 6 then return true end
+			end
+			return false
+		elseif k == "Circle" then
+			local p = e.pos
+			if not p then return false end
+			local rad = e.radius or 0
+			local x, y = p.X, p.Y
+			if rad <= 25 then
+				for i = 1, n do
+					local r = rects[i]
+					if x + rad >= r[1] and x - rad <= r[3] and y + rad >= r[2] and y - rad <= r[4] then return true end
+				end
+			else
+				for i = 1, n do
+					local r = rects[i]
+					if x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4] then return true end
+				end
+			end
+			return false
+		elseif k == "Triangle" or k == "Quad" then
+			local a, b, c, d = e.pa, e.pb, e.pc, e.pd
+			if not (a and b and c) then return false end
+			local x1 = math.min(a.X, b.X, c.X, d and d.X or a.X)
+			local y1 = math.min(a.Y, b.Y, c.Y, d and d.Y or a.Y)
+			local x2 = math.max(a.X, b.X, c.X, d and d.X or a.X)
+			local y2 = math.max(a.Y, b.Y, c.Y, d and d.Y or a.Y)
+			for i = 1, n do
+				local r = rects[i]
+				if x2 >= r[1] and x1 <= r[3] and y2 >= r[2] and y1 <= r[4] then return true end
+			end
+			return false
+		end
+		return false
+	end
+
+	local function ensureManager()
+		if typeof(Drawing) ~= "table" or typeof(Drawing.new) ~= "function" then return nil end
+		local genv = (typeof(getgenv) == "function" and getgenv()) or _G
+		local mgr = genv._VantixDrawingOcclusion
+		if mgr and mgr.version == 1 then return mgr end
+
+		local origNew = (mgr and mgr.origNew) or Drawing.new
+		local providers = (mgr and mgr.providers) or {}
+		local tracked = (mgr and mgr.tracked) or {}
+		local rects = {}
+		local hadRects = false
+
+		local function stepOcclusion()
+			table.clear(rects)
+			for sgKey, fn in pairs(providers) do
+				if sgKey and sgKey.Parent then
+					local ok = pcall(fn, rects)
+					if not ok then providers[sgKey] = nil end
+				else
+					providers[sgKey] = nil
+				end
+			end
+			local hasRects = #rects > 0
+			if not hasRects and not hadRects then return end
+			hadRects = hasRects
+
+			local i = 1
+			while i <= #tracked do
+				local e = tracked[i]
+				if e.removed then
+					tracked[i] = tracked[#tracked]
+					tracked[#tracked] = nil
+				else
+					if e.vis then
+						local occ = hasRects and isEntryOccluded(e, rects) or false
+						if occ ~= e.occluded then
+							e.occluded = occ
+							pcall(function() e.raw.Visible = not occ end)
+						end
+					elseif e.occluded then
+						e.occluded = false
+						pcall(function() e.raw.Visible = false end)
+					end
+					i = i + 1
+				end
+			end
+		end
+
+		pcall(function() RunService:UnbindFromRenderStep("VantixDrawingOcclusion") end)
+		RunService:BindToRenderStep("VantixDrawingOcclusion", Enum.RenderPriority.Last.Value + 50, stepOcclusion)
+
+		local function wrappedNew(kind)
+			local raw = origNew(kind)
+			local e = { raw = raw, kind = kind, vis = false, occluded = false, removed = false }
+			table.insert(tracked, e)
+
+			local function destroyFn()
+				if e.removed then return end
+				e.removed = true
+				e.vis = false
+				pcall(function() raw:Remove() end)
+			end
+
+			local proxy = {}
+			setmetatable(proxy, {
+				__index = function(_, key)
+					if key == "Visible" then return e.vis end
+					if key == "Remove" or key == "Destroy" then return destroyFn end
+					return raw[key]
+				end,
+				__newindex = function(_, key, val)
+					if key == "Visible" then
+						e.vis = val == true
+						if not e.vis then
+							e.occluded = false
+							raw.Visible = false
+						else
+							local occ = (#rects > 0) and isEntryOccluded(e, rects) or false
+							e.occluded = occ
+							raw.Visible = not occ
+						end
+						return
+					elseif key == "From" then e.from = val
+					elseif key == "To" then e.to = val
+					elseif key == "Position" then e.pos = val
+					elseif key == "Size" then e.size = val
+					elseif key == "Radius" then e.radius = val
+					elseif key == "PointA" then e.pa = val
+					elseif key == "PointB" then e.pb = val
+					elseif key == "PointC" then e.pc = val
+					elseif key == "PointD" then e.pd = val
+					end
+					raw[key] = val
+				end,
+				__tostring = function() return tostring(raw) end,
+			})
+			return proxy
+		end
+
+		local hooked = false
+		if typeof(setreadonly) == "function" then
+			local ok = pcall(function()
+				setreadonly(Drawing, false)
+				Drawing.new = wrappedNew
+				setreadonly(Drawing, true)
+			end)
+			if ok then hooked = true end
+		end
+		if not hooked and typeof(hookfunction) == "function" then
+			local ok, old = pcall(function()
+				local fn = (typeof(newcclosure) == "function") and newcclosure(wrappedNew) or wrappedNew
+				return hookfunction(Drawing.new, fn)
+			end)
+			if ok and old then
+				origNew = old
+				hooked = true
+			end
+		end
+		if not hooked then
+			pcall(function() Drawing.new = wrappedNew end)
+		end
+
+		mgr = { version = 1, origNew = origNew, providers = providers, tracked = tracked }
+		genv._VantixDrawingOcclusion = mgr
+		return mgr
+	end
+
+	registerDrawingOcclusion = function(sg, collectFn)
+		local mgr = ensureManager()
+		if not mgr then return function() end end
+		mgr.providers[sg] = collectFn
+		return function()
+			mgr.providers[sg] = nil
+		end
+	end
+end
+
 function VantixUI:SetTheme(name)
 	setTheme(name)
 end
@@ -1945,12 +2172,13 @@ function VantixUI:CreateWindow(config)
 		activeDrags[stop] = true
 	end
 
-	local sinkGui, cursorSink, setCursorStep
+	local sinkGui, cursorSink, setCursorStep, unregOcclusion
 	-- X button, Destroy, re-exec: turn everything off
 	local tornDown = false
 	local function teardown()
 		if tornDown then return end
 		tornDown = true
+		if unregOcclusion then pcall(unregOcclusion) end
 		if cursorSink then pcall(function() cursorSink.Visible = false end) end
 		if setCursorStep then pcall(setCursorStep, false) end
 		if sinkGui then pcall(function() sinkGui:Destroy() end) end
@@ -2113,15 +2341,16 @@ function VantixUI:CreateWindow(config)
 		end
 		if GuiService.MenuIsOpen then
 			if sinkGui then sinkGui.Enabled = false end
+			cursorSink.Modal = false
 			virtualLocked = false
 			virtualCursorState.locked = false
 			hideCustomCursorAndRestoreIcon()
 			return
 		end
-		if sinkGui and not sinkGui.Enabled then sinkGui.Enabled = true end
 
 		local beh = UIS.MouseBehavior
-		local behLocked = (beh == Enum.MouseBehavior.LockCenter or beh == Enum.MouseBehavior.LockCurrentPosition)
+		local rmbHeld = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+		local behLocked = (beh == Enum.MouseBehavior.LockCenter) or (beh == Enum.MouseBehavior.LockCurrentPosition and not rmbHeld)
 		local iconDisabledByGame = (not ourIconHidden) and (not UIS.MouseIconEnabled)
 
 		if behLocked or iconDisabledByGame then
@@ -2142,18 +2371,22 @@ function VantixUI:CreateWindow(config)
 			savedIcon = UIS.MouseIconEnabled
 		end
 
+		local needsUnlock = gameLocked or fpNow
+		cursorSink.Modal = needsUnlock
+		if sinkGui then sinkGui.Enabled = needsUnlock end
+
 		if behLocked then
 			consecutiveLockedFrames = consecutiveLockedFrames + 1
 		else
 			consecutiveLockedFrames = 0
 		end
 
-		if gameLocked or fpNow then
+		if needsUnlock then
 			pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
 		end
 
 		-- Fallback: if the game still forces LockCenter every frame over our unlock, drive a virtual cursor via mouse delta
-		if (gameLocked or fpNow) and consecutiveLockedFrames >= 2 then
+		if needsUnlock and consecutiveLockedFrames >= 2 then
 			if not virtualLocked then
 				virtualLocked = true
 				virtualCursorState.locked = true
@@ -2206,10 +2439,12 @@ function VantixUI:CreateWindow(config)
 
 			local initBeh = UIS.MouseBehavior
 			local initIcon = UIS.MouseIconEnabled
-			if initBeh ~= Enum.MouseBehavior.Default or not initIcon or isFirstPersonCamera() then
+			local initRmb = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+			local initLocked = (initBeh == Enum.MouseBehavior.LockCenter) or (initBeh == Enum.MouseBehavior.LockCurrentPosition and not initRmb)
+			if initLocked or not initIcon or isFirstPersonCamera() then
 				savedBeh = initBeh
 				savedIcon = initIcon
-				if initBeh ~= Enum.MouseBehavior.Default or not initIcon then
+				if initLocked or not initIcon then
 					gameLocked = true
 				end
 			end
@@ -2220,7 +2455,7 @@ function VantixUI:CreateWindow(config)
 					CAS:BindActionAtPriority(
 						blockActionName,
 						function()
-							if GuiService.MenuIsOpen or not cursorBound then
+							if GuiService.MenuIsOpen or not cursorBound or not (gameLocked or virtualLocked or isFirstPersonCamera()) then
 								return Enum.ContextActionResult.Pass
 							end
 							return Enum.ContextActionResult.Sink
@@ -2234,15 +2469,18 @@ function VantixUI:CreateWindow(config)
 					)
 				end)
 			end
-			table.insert(cursorConns, RunService.RenderStepped:Connect(stepCursor))
 			table.insert(cursorConns, UIS:GetPropertyChangedSignal("MouseBehavior"):Connect(function()
-				if cursorBound and not GuiService.MenuIsOpen and UIS.MouseBehavior ~= Enum.MouseBehavior.Default then
-					if not gameLocked then
-						savedBeh = UIS.MouseBehavior
-						if savedIcon == nil then savedIcon = ourIconHidden and false or UIS.MouseIconEnabled end
+				if cursorBound and not GuiService.MenuIsOpen then
+					local b = UIS.MouseBehavior
+					local rmb = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+					if b == Enum.MouseBehavior.LockCenter or (b == Enum.MouseBehavior.LockCurrentPosition and not rmb) then
+						if not gameLocked then
+							savedBeh = b
+							if savedIcon == nil then savedIcon = ourIconHidden and false or UIS.MouseIconEnabled end
+						end
+						gameLocked = true
+						pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
 					end
-					gameLocked = true
-					pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
 				end
 			end))
 			table.insert(cursorConns, UIS:GetPropertyChangedSignal("MouseIconEnabled"):Connect(function()
@@ -2309,6 +2547,8 @@ function VantixUI:CreateWindow(config)
 			local restoreIcon = savedIcon
 			gameLocked = false
 			savedBeh, savedIcon = nil, nil
+			cursorSink.Modal = false
+			if sinkGui then sinkGui.Enabled = false end
 			customCursor.Visible = false
 			if ourIconHidden then
 				ourIconHidden = false
@@ -2317,13 +2557,13 @@ function VantixUI:CreateWindow(config)
 					UIS.MouseIconEnabled = (restoreIcon ~= nil) and restoreIcon or true
 				end)
 			end
-			if hadGameLock and restoreBeh ~= nil then
+			if hadGameLock and restoreBeh == Enum.MouseBehavior.LockCenter then
 				pcall(function() UIS.MouseBehavior = restoreBeh end)
 			end
 		end
 	end
 	cursorSink:GetPropertyChangedSignal("Visible"):Connect(function()
-		if sinkGui then sinkGui.Enabled = cursorSink.Visible end
+		if not cursorSink.Visible and sinkGui then sinkGui.Enabled = false end
 		setCursorStep(cursorSink.Visible)
 	end)
 	sg.Destroying:Connect(function() setCursorStep(false) end)
@@ -2596,6 +2836,34 @@ function VantixUI:CreateWindow(config)
 	rnd(minOverlay, 14)
 	brd(minOverlay, "borderHi", 1)
 	minOverlay.Visible = false
+
+	unregOcclusion = registerDrawingOcclusion(sg, function(outRects)
+		if not sg.Enabled then return end
+		if win.Visible and win.AbsoluteSize.X > 4 and win.AbsoluteSize.Y > 4 then
+			local p, s = win.AbsolutePosition, win.AbsoluteSize
+			table.insert(outRects, { p.X, p.Y, p.X + s.X, p.Y + s.Y })
+		end
+		if minOverlay.Visible and minOverlay.AbsoluteSize.X > 4 and minOverlay.AbsoluteSize.Y > 4 then
+			local p, s = minOverlay.AbsolutePosition, minOverlay.AbsoluteSize
+			table.insert(outRects, { p.X, p.Y, p.X + s.X, p.Y + s.Y })
+		end
+		for _, ch in ipairs(sg:GetChildren()) do
+			if ch:IsA("GuiObject") and ch.Visible and ch ~= win and ch ~= minOverlay and ch.Name ~= "VantixCustomCursor" and ch.Name ~= "VantixNotify" and ch.AbsoluteSize.X > 4 and ch.AbsoluteSize.Y > 4 then
+				local p, s = ch.AbsolutePosition, ch.AbsoluteSize
+				table.insert(outRects, { p.X, p.Y, p.X + s.X, p.Y + s.Y })
+			end
+		end
+		for _, panelSg in ipairs(VantixPanels) do
+			if panelSg and panelSg.Parent and panelSg ~= sinkGui and panelSg.Enabled then
+				for _, ch in ipairs(panelSg:GetChildren()) do
+					if ch:IsA("GuiObject") and ch.Visible and ch.AbsoluteSize.X > 4 and ch.AbsoluteSize.Y > 4 then
+						local p, s = ch.AbsolutePosition, ch.AbsoluteSize
+						table.insert(outRects, { p.X, p.Y, p.X + s.X, p.Y + s.Y })
+					end
+				end
+			end
+		end
+	end)
 
 	local minGlow = frame(minOverlay,{
 		name="OuterGlow", colorKey="white", trans=0.93,
