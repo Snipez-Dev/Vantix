@@ -1928,6 +1928,7 @@ function VantixUI:CreateWindow(config)
 	getgenv().VantixUIGui = sg
 
 	local liveConns = {}
+	local visListeners = {}
 	local function bind(signal, fn)
 		local c = signal:Connect(fn)
 		table.insert(liveConns, c)
@@ -2667,7 +2668,6 @@ function VantixUI:CreateWindow(config)
 	local requireOpenButton = UIS.TouchEnabled and (not UIS.KeyboardEnabled or not UIS.MouseEnabled)
 	local showOpenButton = requireOpenButton or (config.ShowOpenButton ~= false)
 	local openButtonListeners = {}
-	local visListeners = {}
 	local winRestorePos = win.Position
 
 	local function setShowOpenButton(enabled)
