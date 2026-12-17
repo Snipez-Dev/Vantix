@@ -2073,15 +2073,16 @@ function VantixUI:CreateWindow(config)
 		end
 		if GuiService.MenuIsOpen then
 			if sinkGui then sinkGui.Enabled = false end
+			cursorSink.Modal = false
 			virtualLocked = false
 			virtualCursorState.locked = false
 			hideCustomCursorAndRestoreIcon()
 			return
 		end
-		if sinkGui and not sinkGui.Enabled then sinkGui.Enabled = true end
 
 		local beh = UIS.MouseBehavior
-		local behLocked = (beh == Enum.MouseBehavior.LockCenter or beh == Enum.MouseBehavior.LockCurrentPosition)
+		local rmbHeld = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+		local behLocked = (beh == Enum.MouseBehavior.LockCenter) or (beh == Enum.MouseBehavior.LockCurrentPosition and not rmbHeld)
 		local iconDisabledByGame = (not ourIconHidden) and (not UIS.MouseIconEnabled)
 
 		if behLocked or iconDisabledByGame then
@@ -2102,17 +2103,21 @@ function VantixUI:CreateWindow(config)
 			savedIcon = UIS.MouseIconEnabled
 		end
 
+		local needsUnlock = gameLocked or fpNow
+		cursorSink.Modal = needsUnlock
+		if sinkGui then sinkGui.Enabled = needsUnlock end
+
 		if behLocked then
 			consecutiveLockedFrames = consecutiveLockedFrames + 1
 		else
 			consecutiveLockedFrames = 0
 		end
 
-		if gameLocked or fpNow then
+		if needsUnlock then
 			pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
 		end
 
-		if (gameLocked or fpNow) and consecutiveLockedFrames >= 2 then
+		if needsUnlock and consecutiveLockedFrames >= 2 then
 			if not virtualLocked then
 				virtualLocked = true
 				virtualCursorState.locked = true
@@ -2166,10 +2171,12 @@ function VantixUI:CreateWindow(config)
 
 			local initBeh = UIS.MouseBehavior
 			local initIcon = UIS.MouseIconEnabled
-			if initBeh ~= Enum.MouseBehavior.Default or not initIcon or isFirstPersonCamera() then
+			local initRmb = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+			local initLocked = (initBeh == Enum.MouseBehavior.LockCenter) or (initBeh == Enum.MouseBehavior.LockCurrentPosition and not initRmb)
+			if initLocked or not initIcon or isFirstPersonCamera() then
 				savedBeh = initBeh
 				savedIcon = initIcon
-				if initBeh ~= Enum.MouseBehavior.Default or not initIcon then
+				if initLocked or not initIcon then
 					gameLocked = true
 				end
 			end
@@ -2180,7 +2187,7 @@ function VantixUI:CreateWindow(config)
 					CAS:BindActionAtPriority(
 						blockActionName,
 						function()
-							if GuiService.MenuIsOpen or not cursorBound then
+							if GuiService.MenuIsOpen or not cursorBound or not virtualLocked then
 								return Enum.ContextActionResult.Pass
 							end
 							return Enum.ContextActionResult.Sink
@@ -2194,15 +2201,18 @@ function VantixUI:CreateWindow(config)
 					)
 				end)
 			end
-			table.insert(cursorConns, RunService.RenderStepped:Connect(stepCursor))
 			table.insert(cursorConns, UIS:GetPropertyChangedSignal("MouseBehavior"):Connect(function()
-				if cursorBound and not GuiService.MenuIsOpen and UIS.MouseBehavior ~= Enum.MouseBehavior.Default then
-					if not gameLocked then
-						savedBeh = UIS.MouseBehavior
-						if savedIcon == nil then savedIcon = ourIconHidden and false or UIS.MouseIconEnabled end
+				if cursorBound and not GuiService.MenuIsOpen then
+					local b = UIS.MouseBehavior
+					local rmb = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+					if b == Enum.MouseBehavior.LockCenter or (b == Enum.MouseBehavior.LockCurrentPosition and not rmb) then
+						if not gameLocked then
+							savedBeh = b
+							if savedIcon == nil then savedIcon = ourIconHidden and false or UIS.MouseIconEnabled end
+						end
+						gameLocked = true
+						pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
 					end
-					gameLocked = true
-					pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
 				end
 			end))
 			table.insert(cursorConns, UIS:GetPropertyChangedSignal("MouseIconEnabled"):Connect(function()
@@ -2269,6 +2279,8 @@ function VantixUI:CreateWindow(config)
 			local restoreIcon = savedIcon
 			gameLocked = false
 			savedBeh, savedIcon = nil, nil
+			cursorSink.Modal = false
+			if sinkGui then sinkGui.Enabled = false end
 			customCursor.Visible = false
 			if ourIconHidden then
 				ourIconHidden = false
@@ -2277,13 +2289,13 @@ function VantixUI:CreateWindow(config)
 					UIS.MouseIconEnabled = (restoreIcon ~= nil) and restoreIcon or true
 				end)
 			end
-			if hadGameLock and restoreBeh ~= nil then
+			if hadGameLock and restoreBeh == Enum.MouseBehavior.LockCenter then
 				pcall(function() UIS.MouseBehavior = restoreBeh end)
 			end
 		end
 	end
 	cursorSink:GetPropertyChangedSignal("Visible"):Connect(function()
-		if sinkGui then sinkGui.Enabled = cursorSink.Visible end
+		if not cursorSink.Visible and sinkGui then sinkGui.Enabled = false end
 		setCursorStep(cursorSink.Visible)
 	end)
 	sg.Destroying:Connect(function() setCursorStep(false) end)
@@ -2660,8 +2672,10 @@ function VantixUI:CreateWindow(config)
 		win.ClipsDescendants = true
 		tw(outerGlow, {BackgroundTransparency=1}, 0.1):Play()
 		local curSize = win.Size
-		win:SetAttribute("RestoreSizeX", curSize.X.Offset)
-		win:SetAttribute("RestoreSizeY", curSize.Y.Offset)
+		local saveX = (curSize.X.Offset > 0) and curSize.X.Offset or WIN_W
+		local saveY = (curSize.Y.Offset > 0) and curSize.Y.Offset or WIN_H
+		win:SetAttribute("RestoreSizeX", saveX)
+		win:SetAttribute("RestoreSizeY", saveY)
 		winRestorePos = win.Position
 
 		if showOpenButton then
