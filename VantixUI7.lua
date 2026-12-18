@@ -1905,9 +1905,21 @@ do
 			local p = e.pos
 			if not p then return false end
 			local x, y = p.X, p.Y
-			for i = 1, n do
-				local r = rects[i]
-				if x >= r[1] - 8 and x <= r[3] + 8 and y >= r[2] - 6 and y <= r[4] + 6 then return true end
+			local okTb, tb = pcall(function() return e.raw.TextBounds end)
+			if okTb and tb and tb.X > 0 then
+				local w, h = tb.X, math.max(tb.Y, 12)
+				local x1 = e.center and (x - w * 0.5) or x
+				local x2 = x1 + w
+				local y1, y2 = y, y + h
+				for i = 1, n do
+					local r = rects[i]
+					if x2 >= r[1] and x1 <= r[3] and y2 >= r[2] and y1 <= r[4] then return true end
+				end
+			else
+				for i = 1, n do
+					local r = rects[i]
+					if x >= r[1] - 8 and x <= r[3] + 8 and y >= r[2] - 6 and y <= r[4] + 6 then return true end
+				end
 			end
 			return false
 		elseif k == "Circle" then
@@ -1947,7 +1959,7 @@ do
 		if typeof(Drawing) ~= "table" or typeof(Drawing.new) ~= "function" then return nil end
 		local genv = (typeof(getgenv) == "function" and getgenv()) or _G
 		local mgr = genv._VantixDrawingOcclusion
-		if mgr and mgr.version == 1 then return mgr end
+		if mgr and mgr.version == 2 then return mgr end
 
 		local origNew = (mgr and mgr.origNew) or Drawing.new
 		local providers = (mgr and mgr.providers) or {}
@@ -2030,6 +2042,7 @@ do
 					elseif key == "Position" then e.pos = val
 					elseif key == "Size" then e.size = val
 					elseif key == "Radius" then e.radius = val
+					elseif key == "Center" then e.center = val == true
 					elseif key == "PointA" then e.pa = val
 					elseif key == "PointB" then e.pb = val
 					elseif key == "PointC" then e.pc = val
@@ -2065,7 +2078,7 @@ do
 			pcall(function() Drawing.new = wrappedNew end)
 		end
 
-		mgr = { version = 1, origNew = origNew, providers = providers, tracked = tracked }
+		mgr = { version = 2, origNew = origNew, providers = providers, tracked = tracked }
 		genv._VantixDrawingOcclusion = mgr
 		return mgr
 	end
@@ -2972,8 +2985,10 @@ function VantixUI:CreateWindow(config)
 		win.ClipsDescendants = true
 		tw(outerGlow, {BackgroundTransparency=1}, 0.1):Play()
 		local curSize = win.Size
-		win:SetAttribute("RestoreSizeX", curSize.X.Offset)
-		win:SetAttribute("RestoreSizeY", curSize.Y.Offset)
+		local saveX = (curSize.X.Offset > 0) and curSize.X.Offset or WIN_W
+		local saveY = (curSize.Y.Offset > 0) and curSize.Y.Offset or WIN_H
+		win:SetAttribute("RestoreSizeX", saveX)
+		win:SetAttribute("RestoreSizeY", saveY)
 		winRestorePos = win.Position
 
 		if showOpenButton then
