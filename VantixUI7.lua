@@ -5650,9 +5650,14 @@ function VantixUI:CreateWindow(config)
 			return enum and enum[stored.name], enum ~= nil
 		elseif stored.kind == "Color3" then
 			local c = stored.rgb
-			return Color3.new(c[1], c[2], c[3]), true
+			if type(c) == "table" and c[1] and c[2] and c[3] then
+				return Color3.new(c[1], c[2], c[3]), true
+			end
+			return nil, false
+		elseif stored.kind == "Raw" then
+			return stored.value, true
 		end
-		return stored.value, true
+		return stored, true
 	end
 
 	Window.ConfigManager = {}
@@ -5701,10 +5706,13 @@ function VantixUI:CreateWindow(config)
 				if el and el.Get then data[id] = pack(el:Get()) end
 			end
 			ensureFolder(ConfigManager.Folder)
-			return (pcall(writefile, ConfigManager.Folder .. "/" .. self.Name .. ".json", HttpService:JSONEncode(data)))
+			local ok = pcall(writefile, ConfigManager.Folder .. "/" .. self.Name .. ".json", HttpService:JSONEncode(data))
+			if ok then ConfigManager:SetLast(self.Name) end
+			return ok
 		end
 
 		function config:Load()
+			self._loaded = true
 			local path = ConfigManager.Folder .. "/" .. self.Name .. ".json"
 			if not (files and isfile(path)) then return false end
 			local ok, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
@@ -5718,6 +5726,7 @@ function VantixUI:CreateWindow(config)
 				end
 			end
 			Window:MuteNotifications(0.6)
+			ConfigManager:SetLast(self.Name)
 			return true
 		end
 
@@ -5739,7 +5748,25 @@ function VantixUI:CreateWindow(config)
 		pcall(writefile, self.Folder .. "/_last.txt", tostring(name))
 	end
 
+	function ConfigManager:GetAutoLoad()
+		if not files then return true end
+		local path = self.Folder .. "/_autoload.txt"
+		if not isfile(path) then return true end
+		local ok, val = pcall(readfile, path)
+		if ok and type(val) == "string" then
+			return val ~= "false"
+		end
+		return true
+	end
+
+	function ConfigManager:SetAutoLoad(enabled)
+		if not files then return end
+		ensureFolder(self.Folder)
+		pcall(writefile, self.Folder .. "/_autoload.txt", enabled and "true" or "false")
+	end
+
 	function ConfigManager:UseLast(cfg)
+		cfg._useLast = true
 		local last = self:GetLast()
 		if last and files and isfile(self.Folder .. "/" .. last .. ".json") then cfg.Name = last end
 		return cfg.Name
@@ -5825,6 +5852,28 @@ function VantixUI:CreateWindow(config)
 				note("Deleted " .. old)
 			end,
 		})
+		tab:AddToggle({
+			Title = "Auto Load Last Config",
+			Subtitle = "Automatically loads the last config on startup",
+			Icon = "refresh-cw",
+			Default = manager:GetAutoLoad(),
+			Callback = function(v)
+				manager:SetAutoLoad(v)
+			end,
+		})
+		if opts.AutoLoad ~= false and manager:GetAutoLoad() then
+			task.defer(function()
+				if cfg._loaded then return end
+				local last = manager:GetLast()
+				if last and files and isfile(manager.Folder .. "/" .. last .. ".json") and cfg.Name ~= last then
+					cfg.Name = last
+					pcall(function() dd:SetOptions(list()); dd:Set(last) end)
+				end
+				if files and isfile(manager.Folder .. "/" .. cfg.Name .. ".json") then
+					pcall(load)
+				end
+			end)
+		end
 		return dd
 	end
 
