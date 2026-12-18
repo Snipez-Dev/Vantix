@@ -6661,6 +6661,39 @@ function VantixUI:CreateESPPreview(config)
 		savedClothing = {}
 		chamsActive = false
 		lastChamsCol = nil
+
+		-- Snap Accessory Handles to their target body parts before removing welds,
+		-- because ViewportFrame/WorldModel does not run physics steps on initial load.
+		for _, acc in ipairs(rig:GetChildren()) do
+			if acc:IsA("Accessory") then
+				local handle = acc:FindFirstChild("Handle")
+				if handle and handle:IsA("BasePart") then
+					local snapped = false
+					local weld = handle:FindFirstChildOfClass("Weld") or handle:FindFirstChild("AccessoryWeld")
+					if weld and weld:IsA("JointInstance") and weld.Part0 and weld.Part1 then
+						if weld.Part1 == handle then
+							handle.CFrame = weld.Part0.CFrame * weld.C0 * weld.C1:Inverse()
+							snapped = true
+						elseif weld.Part0 == handle then
+							handle.CFrame = weld.Part1.CFrame * weld.C1 * weld.C0:Inverse()
+							snapped = true
+						end
+					end
+					if not snapped then
+						local hAtt = handle:FindFirstChildOfClass("Attachment")
+						if hAtt then
+							for _, d in ipairs(rig:GetDescendants()) do
+								if d:IsA("Attachment") and d.Name == hAtt.Name and d.Parent and d.Parent:IsA("BasePart") and d.Parent ~= handle then
+									handle.CFrame = d.Parent.CFrame * d.CFrame * hAtt.CFrame:Inverse()
+									break
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
 		for _, d in ipairs(rig:GetDescendants()) do
 			if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("Sound") or d:IsA("JointInstance") or d:IsA("WeldConstraint") then
 				d:Destroy()
@@ -6732,19 +6765,127 @@ function VantixUI:CreateESPPreview(config)
 		dirty = true
 	end
 
-	local function loadPlayerRig(uid)
+	local rigLoadGen = 0
+	local watchConns = {}
+	local charWatchConns = {}
+	local reloadQueued = false
+
+	local function clearConns(list)
+		for i = #list, 1, -1 do
+			local c = list[i]
+			list[i] = nil
+			pcall(function() c:Disconnect() end)
+		end
+	end
+
+	local function cloneCharacterRig(char)
+		if not char or not char.Parent then return nil end
+		local prevArch = char.Archivable
+		local restored = {}
+		if not prevArch then
+			pcall(function() char.Archivable = true end)
+		end
+		for _, d in ipairs(char:GetDescendants()) do
+			if not d.Archivable then
+				restored[#restored + 1] = d
+				pcall(function() d.Archivable = true end)
+			end
+		end
+		local ok, cloned = pcall(function() return char:Clone() end)
+		for _, d in ipairs(restored) do
+			pcall(function() d.Archivable = false end)
+		end
+		if not prevArch then
+			pcall(function() char.Archivable = false end)
+		end
+		if ok and typeof(cloned) == "Instance" then
+			return cloned
+		end
+		return nil
+	end
+
+	local function isAppearanceInstance(inst)
+		return inst:IsA("Accessory")
+			or inst:IsA("Shirt")
+			or inst:IsA("Pants")
+			or inst:IsA("ShirtGraphic")
+			or inst:IsA("BodyColors")
+			or inst:IsA("CharacterMesh")
+			or inst:IsA("HumanoidDescription")
+			or inst:IsA("BasePart")
+	end
+
+	local function loadPlayerRig(uid, plrObj)
+		rigLoadGen += 1
+		local gen = rigLoadGen
+		local targetPlr = plrObj or (uid and uid > 0 and Players:GetPlayerByUserId(uid)) or nil
+		local liveChar = targetPlr and targetPlr.Character
+		local cloned = liveChar and cloneCharacterRig(liveChar) or nil
+		if cloned then
+			bindRig(cloned)
+			return
+		end
 		local fallback = buildDummyRig()
 		bindRig(fallback)
 		if uid and uid > 0 then
 			task.spawn(function()
 				local ok, model = pcall(Players.CreateHumanoidModelFromUserId, Players, uid)
-				if ok and typeof(model) == "Instance" and sg.Parent then
+				if gen ~= rigLoadGen or not sg.Parent then
+					if ok and typeof(model) == "Instance" then model:Destroy() end
+					return
+				end
+				if ok and typeof(model) == "Instance" then
 					bindRig(model)
 				end
 			end)
 		end
 	end
-	loadPlayerRig(targetUserId)
+
+	local function watchPlayerModel(uid, plrObj)
+		clearConns(watchConns)
+		clearConns(charWatchConns)
+		reloadQueued = false
+		local targetPlr = plrObj or (uid and uid > 0 and Players:GetPlayerByUserId(uid)) or nil
+		if not targetPlr then return end
+
+		local function scheduleReload()
+			if reloadQueued or not sg.Parent then return end
+			reloadQueued = true
+			task.delay(0.15, function()
+				reloadQueued = false
+				if sg.Parent and targetPlr.Parent then
+					loadPlayerRig(targetPlr.UserId, targetPlr)
+				end
+			end)
+		end
+
+		local function hookCharacter(char)
+			clearConns(charWatchConns)
+			if not char then return end
+			charWatchConns[#charWatchConns + 1] = char.ChildAdded:Connect(function(child)
+				if isAppearanceInstance(child) then scheduleReload() end
+			end)
+			charWatchConns[#charWatchConns + 1] = char.ChildRemoved:Connect(function(child)
+				if isAppearanceInstance(child) then scheduleReload() end
+			end)
+		end
+
+		watchConns[#watchConns + 1] = targetPlr.CharacterAdded:Connect(function(char)
+			hookCharacter(char)
+			scheduleReload()
+		end)
+		watchConns[#watchConns + 1] = targetPlr.CharacterAppearanceLoaded:Connect(function(char)
+			hookCharacter(char)
+			scheduleReload()
+		end)
+		if targetPlr.Character then
+			hookCharacter(targetPlr.Character)
+		end
+	end
+
+	local initPlr = (targetUserId == player.UserId) and player or (targetUserId and targetUserId > 0 and Players:GetPlayerByUserId(targetUserId)) or nil
+	loadPlayerRig(targetUserId, initPlr)
+	watchPlayerModel(targetUserId, initPlr)
 
 	local rotDragging, lastRotX, stopRotDrag = false, 0, nil
 	local dragBtn = inst("TextButton", {
@@ -7169,6 +7310,8 @@ function VantixUI:CreateESPPreview(config)
 	end)
 
 	sg.Destroying:Connect(function()
+		clearConns(watchConns)
+		clearConns(charWatchConns)
 		if renderConn then renderConn:Disconnect(); renderConn = nil end
 		if stopCardDrag then stopCardDrag() end
 		if stopRotDrag then stopRotDrag() end
@@ -7203,9 +7346,12 @@ function VantixUI:CreateESPPreview(config)
 		if typeof(uidOrPlayer) == "Instance" and uidOrPlayer:IsA("Player") then
 			state.NameText = uidOrPlayer.DisplayName
 			userLbl.Text = "@" .. uidOrPlayer.Name
-			loadPlayerRig(uidOrPlayer.UserId)
+			loadPlayerRig(uidOrPlayer.UserId, uidOrPlayer)
+			watchPlayerModel(uidOrPlayer.UserId, uidOrPlayer)
 		elseif type(uidOrPlayer) == "number" then
-			loadPlayerRig(uidOrPlayer)
+			local plr = Players:GetPlayerByUserId(uidOrPlayer)
+			loadPlayerRig(uidOrPlayer, plr)
+			watchPlayerModel(uidOrPlayer, plr)
 		end
 		dirty = true
 	end
