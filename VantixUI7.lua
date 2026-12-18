@@ -3002,7 +3002,9 @@ function VantixUI:CreateWindow(config)
 
 	local function keyName(k)
 		if not k or k == Enum.KeyCode.Unknown then return "None" end
-		if k == Enum.UserInputType.MouseButton3 then return "Mouse3" end
+		if k == Enum.UserInputType.MouseButton1 then return "MB1" end
+		if k == Enum.UserInputType.MouseButton2 then return "MB2" end
+		if k == Enum.UserInputType.MouseButton3 then return "MB3" end
 		return k.Name
 	end
 
@@ -3122,9 +3124,16 @@ function VantixUI:CreateWindow(config)
 		end)
 	end
 
+	local MOUSE_BINDS = {
+		[Enum.UserInputType.MouseButton1] = "MB1",
+		[Enum.UserInputType.MouseButton2] = "MB2",
+		[Enum.UserInputType.MouseButton3] = "MB3",
+	}
+	local captureAt = 0
 	popBackdrop.MouseButton1Click:Connect(closeKeyPop)
 	popKeyBtn.MouseButton1Click:Connect(function()
 		capturing = true
+		captureAt = os.clock()
 		paintPop()
 	end)
 	for m, b in pairs(modeBtns) do
@@ -3136,12 +3145,15 @@ function VantixUI:CreateWindow(config)
 	bind(UIS.InputBegan, function(inp)
 		if capturing then
 			if not popTarget then capturing = false return end
-			local middle = inp.UserInputType == Enum.UserInputType.MouseButton3
-			if inp.KeyCode == Enum.KeyCode.Unknown and not middle then return end
+			local isMouse = MOUSE_BINDS[inp.UserInputType] ~= nil
+			if isMouse and inp.UserInputType == Enum.UserInputType.MouseButton1 and (os.clock() - captureAt) < 0.08 then
+				return
+			end
+			if inp.KeyCode == Enum.KeyCode.Unknown and not isMouse then return end
 			local k
-			if middle then
-				k = Enum.UserInputType.MouseButton3
-			elseif inp.KeyCode ~= Enum.KeyCode.Escape then
+			if isMouse then
+				k = inp.UserInputType
+			elseif inp.KeyCode ~= Enum.KeyCode.Escape and inp.KeyCode ~= Enum.KeyCode.Backspace then
 				k = inp.KeyCode
 			end
 			popTarget.setKey(k)
@@ -3153,13 +3165,13 @@ function VantixUI:CreateWindow(config)
 		end
 		local focused = UIS:GetFocusedTextBox()
 		if focused and not (focused == searchBox and not searchOpen) then return end
-		local list = boundByKey[inp.KeyCode] or (inp.UserInputType == Enum.UserInputType.MouseButton3 and boundByKey[inp.UserInputType])
+		local list = boundByKey[inp.KeyCode] or (MOUSE_BINDS[inp.UserInputType] and boundByKey[inp.UserInputType])
 		if list then
 			for i = 1, #list do list[i].press(true) end
 		end
 	end)
 	bind(UIS.InputEnded, function(inp)
-		local list = boundByKey[inp.KeyCode] or (inp.UserInputType == Enum.UserInputType.MouseButton3 and boundByKey[inp.UserInputType])
+		local list = boundByKey[inp.KeyCode] or (MOUSE_BINDS[inp.UserInputType] and boundByKey[inp.UserInputType])
 		if list then
 			for i = 1, #list do
 				local t = list[i]
@@ -4522,14 +4534,14 @@ function VantixUI:CreateWindow(config)
 			local changedEvent = Instance.new("BindableEvent")
 
 			local function keyLabel(key)
-				if key == Enum.KeyCode.Unknown then return "None" end
-				if key == Enum.UserInputType.MouseButton3 then return "Mouse3" end
+				if not key or key == Enum.KeyCode.Unknown then return "None" end
+				if MOUSE_BINDS[key] then return MOUSE_BINDS[key] end
 				return key.Name
 			end
 			local function matches(inp)
-				if currentKey == Enum.KeyCode.Unknown then return false end
-				if currentKey == Enum.UserInputType.MouseButton3 then
-					return inp.UserInputType == Enum.UserInputType.MouseButton3
+				if not currentKey or currentKey == Enum.KeyCode.Unknown then return false end
+				if currentKey.EnumType == Enum.UserInputType then
+					return inp.UserInputType == currentKey
 				end
 				return inp.KeyCode == currentKey
 			end
@@ -4547,6 +4559,7 @@ function VantixUI:CreateWindow(config)
 			fitRow(r, keyBtn)
 
 			local listening = false
+			local listenAt = 0
 			keyBtn.MouseButton1Click:Connect(function()
 				if listening then
 					listening = false
@@ -4556,6 +4569,7 @@ function VantixUI:CreateWindow(config)
 					return
 				end
 				listening = true
+				listenAt = os.clock()
 				keyBtn.Text = "..."
 				keyBtn:SetAttribute("Hovered", true)
 				tw(keyBtn,{BackgroundColor3=K.border},0.1):Play()
@@ -4574,12 +4588,15 @@ function VantixUI:CreateWindow(config)
 					end
 					return
 				end
-				local isMiddle = inp.UserInputType == Enum.UserInputType.MouseButton3
-				if inp.KeyCode ~= Enum.KeyCode.Unknown or isMiddle then
-					if inp.KeyCode == Enum.KeyCode.Escape then
+				local isMouse = MOUSE_BINDS[inp.UserInputType] ~= nil
+				if isMouse and inp.UserInputType == Enum.UserInputType.MouseButton1 and (os.clock() - listenAt) < 0.08 then
+					return
+				end
+				if inp.KeyCode ~= Enum.KeyCode.Unknown or isMouse then
+					if inp.KeyCode == Enum.KeyCode.Escape or inp.KeyCode == Enum.KeyCode.Backspace then
 						currentKey = Enum.KeyCode.Unknown
-					elseif isMiddle then
-						currentKey = Enum.UserInputType.MouseButton3
+					elseif isMouse then
+						currentKey = inp.UserInputType
 					else
 						currentKey = inp.KeyCode
 					end
@@ -5382,7 +5399,7 @@ function VantixUI:CreateWindow(config)
 	local function pack(value)
 		local t = typeof(value)
 		if t == "EnumItem" then
-			return { kind = "Enum", enum = tostring(value.EnumType), name = value.Name }
+			return { kind = "Enum", enum = tostring(value.EnumType):gsub("^Enum%.", ""), name = value.Name }
 		elseif t == "Color3" then
 			return { kind = "Color3", rgb = { value.R, value.G, value.B } }
 		end
@@ -5392,7 +5409,8 @@ function VantixUI:CreateWindow(config)
 	local function unpack(stored)
 		if type(stored) ~= "table" then return stored, true end
 		if stored.kind == "Enum" then
-			local enum = Enum[stored.enum]
+			local ename = type(stored.enum) == "string" and stored.enum:gsub("^Enum%.", "") or ""
+			local enum = ename ~= "" and Enum[ename] or nil
 			return enum and enum[stored.name], enum ~= nil
 		elseif stored.kind == "Color3" then
 			local c = stored.rgb
@@ -5435,14 +5453,41 @@ function VantixUI:CreateWindow(config)
 	end
 
 	function ConfigManager:CreateConfig(configName)
-		local config = { Name = configName, Elements = {} }
+		local config = { Name = configName, Elements = {}, _autoSave = true, _loading = false, _savePending = false }
+
+		function config:_scheduleAutoSave()
+			if not self._autoSave or self._loading or tornDown or self._savePending then return end
+			self._savePending = true
+			task.delay(0.5, function()
+				self._savePending = false
+				if self._autoSave and not self._loading and not tornDown then
+					self:Save()
+				end
+			end)
+		end
 
 		function config:RegisterElement(id, element)
 			self.Elements[id] = element
-			if type(element) == "table" and type(element.Keybind) == "table" then
-				self.Elements[id .. "#key"] = element.Keybind
-				if type(element.KeyMode) == "table" then self.Elements[id .. "#mode"] = element.KeyMode end
+			if type(element) == "table" then
+				if typeof(element.Changed) == "RBXScriptSignal" then
+					bind(element.Changed, function() self:_scheduleAutoSave() end)
+				end
+				if type(element.Keybind) == "table" then
+					self.Elements[id .. "#key"] = element.Keybind
+					if typeof(element.Keybind.Changed) == "RBXScriptSignal" then
+						bind(element.Keybind.Changed, function() self:_scheduleAutoSave() end)
+					end
+					if type(element.KeyMode) == "table" then self.Elements[id .. "#mode"] = element.KeyMode end
+				end
 			end
+		end
+
+		if player and typeof(player.OnTeleport) == "RBXScriptSignal" then
+			bind(player.OnTeleport, function()
+				if config._autoSave and not config._loading and not tornDown then
+					pcall(config.Save, config)
+				end
+			end)
 		end
 
 		function config:Save()
@@ -5463,6 +5508,7 @@ function VantixUI:CreateWindow(config)
 			if not (files and isfile(path)) then return false end
 			local ok, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
 			if not ok or type(data) ~= "table" then return false end
+			self._loading = true
 			Window:MuteNotifications(1)
 			for id, stored in pairs(data) do
 				local el = self.Elements[id]
@@ -5471,6 +5517,7 @@ function VantixUI:CreateWindow(config)
 					if okv and valid then pcall(el.Set, el, value) end
 				end
 			end
+			self._loading = false
 			Window:MuteNotifications(0.6)
 			ConfigManager:SetLast(self.Name)
 			return true
@@ -5509,6 +5556,23 @@ function VantixUI:CreateWindow(config)
 		if not files then return end
 		ensureFolder(self.Folder)
 		pcall(writefile, self.Folder .. "/_autoload.txt", enabled and "true" or "false")
+	end
+
+	function ConfigManager:GetAutoSave()
+		if not files then return true end
+		local path = self.Folder .. "/_autosave.txt"
+		if not isfile(path) then return true end
+		local ok, val = pcall(readfile, path)
+		if ok and type(val) == "string" then
+			return val ~= "false"
+		end
+		return true
+	end
+
+	function ConfigManager:SetAutoSave(enabled)
+		if not files then return end
+		ensureFolder(self.Folder)
+		pcall(writefile, self.Folder .. "/_autosave.txt", enabled and "true" or "false")
 	end
 
 	function ConfigManager:UseLast(cfg)
@@ -5580,6 +5644,16 @@ function VantixUI:CreateWindow(config)
 			end,
 		})
 		tab:AddButton({
+			Title = "Save Config",
+			Subtitle = "Saves current settings to the selected config",
+			Icon = "save",
+			Text = "Save",
+			Callback = function()
+				local ok = cfg:Save()
+				note(ok and ("Saved " .. cfg.Name) or "Failed to save config")
+			end,
+		})
+		tab:AddButton({
 			Title = "Delete Config",
 			Subtitle = "Deletes the selected config",
 			Icon = "trash-2",
@@ -5596,6 +5670,20 @@ function VantixUI:CreateWindow(config)
 				dd:SetOptions(list())
 				dd:Set(nxt)
 				note("Deleted " .. old)
+			end,
+		})
+		cfg._autoSave = manager:GetAutoSave()
+		tab:AddToggle({
+			Title = "Auto Save Config",
+			Subtitle = "Automatically saves settings whenever you change them",
+			Icon = "save",
+			Default = cfg._autoSave,
+			Callback = function(v)
+				cfg._autoSave = v
+				if not tornDown then
+					manager:SetAutoSave(v)
+					if v then cfg:Save() end
+				end
 			end,
 		})
 		tab:AddToggle({
@@ -6661,6 +6749,39 @@ function VantixUI:CreateESPPreview(config)
 		savedClothing = {}
 		chamsActive = false
 		lastChamsCol = nil
+
+		-- Reset cloned character pose to neutral upright stance via Motor6D BFS
+		-- (ignores active run/jump/slide Motor6D.Transform animations).
+		local rootPart = rig:FindFirstChild("HumanoidRootPart") or rig:FindFirstChild("Torso") or rig:FindFirstChild("UpperTorso")
+		if rootPart and rootPart:IsA("BasePart") then
+			rootPart.CFrame = CFrame.identity
+			local motors = {}
+			for _, d in ipairs(rig:GetDescendants()) do
+				if d:IsA("Motor6D") and d.Part0 and d.Part1 then
+					d.Transform = CFrame.identity
+					motors[#motors + 1] = d
+				end
+			end
+			local visited = { [rootPart] = true }
+			local queue = { rootPart }
+			local qi = 1
+			while qi <= #queue do
+				local cur = queue[qi]
+				qi += 1
+				for i = 1, #motors do
+					local m = motors[i]
+					if m.Part0 == cur and not visited[m.Part1] then
+						m.Part1.CFrame = cur.CFrame * m.C0 * m.C1:Inverse()
+						visited[m.Part1] = true
+						queue[#queue + 1] = m.Part1
+					elseif m.Part1 == cur and not visited[m.Part0] then
+						m.Part0.CFrame = cur.CFrame * m.C1 * m.C0:Inverse()
+						visited[m.Part0] = true
+						queue[#queue + 1] = m.Part0
+					end
+				end
+			end
+		end
 
 		-- Snap Accessory Handles to their target body parts before removing welds,
 		-- because ViewportFrame/WorldModel does not run physics steps on initial load.
