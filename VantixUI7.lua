@@ -2215,7 +2215,7 @@ function VantixUI:CreateWindow(config)
 	VantixPanels[#VantixPanels + 1] = sinkGui
 
 	cursorSink = inst("TextButton",{
-		Name="CursorSink", Modal=true, Active=true, Text="", AutoButtonColor=false,
+		Name="CursorSink", Modal=false, Active=true, Text="", AutoButtonColor=false,
 		BackgroundTransparency=1, Size=UDim2.fromScale(1,1),
 		Position=UDim2.fromScale(0,0), ZIndex=1, Visible=false,
 	}, sinkGui)
@@ -2861,7 +2861,7 @@ function VantixUI:CreateWindow(config)
 			table.insert(outRects, { p.X, p.Y, p.X + s.X, p.Y + s.Y })
 		end
 		for _, ch in ipairs(sg:GetChildren()) do
-			if ch:IsA("GuiObject") and ch.Visible and ch ~= win and ch ~= minOverlay and ch.Name ~= "VantixCustomCursor" and ch.Name ~= "VantixNotify" and ch.AbsoluteSize.X > 4 and ch.AbsoluteSize.Y > 4 then
+			if ch:IsA("GuiObject") and ch.Visible and ch ~= win and ch ~= minOverlay and ch.Name ~= "VantixCustomCursor" and ch.Name ~= "VantixNotify" and ch.BackgroundTransparency < 0.95 and ch.AbsoluteSize.X > 4 and ch.AbsoluteSize.Y > 4 then
 				local p, s = ch.AbsolutePosition, ch.AbsoluteSize
 				table.insert(outRects, { p.X, p.Y, p.X + s.X, p.Y + s.Y })
 			end
@@ -2869,7 +2869,7 @@ function VantixUI:CreateWindow(config)
 		for _, panelSg in ipairs(VantixPanels) do
 			if panelSg and panelSg.Parent and panelSg ~= sinkGui and panelSg.Enabled then
 				for _, ch in ipairs(panelSg:GetChildren()) do
-					if ch:IsA("GuiObject") and ch.Visible and ch.AbsoluteSize.X > 4 and ch.AbsoluteSize.Y > 4 then
+					if ch:IsA("GuiObject") and ch.Visible and ch.BackgroundTransparency < 0.95 and ch.AbsoluteSize.X > 4 and ch.AbsoluteSize.Y > 4 then
 						local p, s = ch.AbsolutePosition, ch.AbsoluteSize
 						table.insert(outRects, { p.X, p.Y, p.X + s.X, p.Y + s.Y })
 					end
@@ -5873,7 +5873,9 @@ function VantixUI:CreateWindow(config)
 			Icon = "refresh-cw",
 			Default = manager:GetAutoLoad(),
 			Callback = function(v)
-				manager:SetAutoLoad(v)
+				if not tornDown then
+					manager:SetAutoLoad(v)
+				end
 			end,
 		})
 		if opts.AutoLoad ~= false and manager:GetAutoLoad() then
