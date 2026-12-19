@@ -6,6 +6,30 @@ local CoreGui      = game:GetService("CoreGui")
 local HttpService  = game:GetService("HttpService")
 local TextService  = game:GetService("TextService")
 
+-- UI property writes and callbacks must keep the executor capability even when a toggle
+-- is changed from a game callback running with lower thread identity.
+local UI_THREAD_ENV = (type(getgenv) == "function") and getgenv() or nil
+local UI_GET_IDENTITY = UI_THREAD_ENV and (UI_THREAD_ENV.getthreadidentity or UI_THREAD_ENV.get_thread_identity) or nil
+local UI_SET_IDENTITY = UI_THREAD_ENV and (UI_THREAD_ENV.setthreadidentity or UI_THREAD_ENV.set_thread_identity or UI_THREAD_ENV.setidentity) or nil
+local UI_START_IDENTITY = nil
+if type(UI_GET_IDENTITY) == "function" then
+	local okId, id = pcall(UI_GET_IDENTITY)
+	if okId then UI_START_IDENTITY = id end
+end
+
+local function withUIMainIdentity(fn)
+	if UI_START_IDENTITY == nil or type(UI_GET_IDENTITY) ~= "function" or type(UI_SET_IDENTITY) ~= "function" then
+		return pcall(fn)
+	end
+	local okCur, current = pcall(UI_GET_IDENTITY)
+	if not okCur or current == UI_START_IDENTITY then return pcall(fn) end
+	local okSet = pcall(UI_SET_IDENTITY, UI_START_IDENTITY)
+	if not okSet then return pcall(fn) end
+	local ok, result = pcall(fn)
+	pcall(UI_SET_IDENTITY, current)
+	return ok, result
+end
+
 -- autoexec can run before LocalPlayer/camera exist
 if not game:IsLoaded() then game.Loaded:Wait() end
 local player = Players.LocalPlayer
@@ -890,14 +914,16 @@ local function makeToggle(parent, initialState, guard)
 		local tx = s and TRACK_W-KNOB-3 or 3
 		local tc = s and K.white or K.raised
 		local kc = s and K.black or K.white
-		if animate then
-			tw(knob,{Position=UDim2.new(0,tx,0.5,0), BackgroundColor3=kc},0.18):Play()
-			tw(track,{BackgroundColor3=tc},0.18):Play()
-		else
-			knob.Position=UDim2.new(0,tx,0.5,0)
-			track.BackgroundColor3=tc
-			knob.BackgroundColor3=kc
-		end
+		withUIMainIdentity(function()
+			if animate then
+				tw(knob,{Position=UDim2.new(0,tx,0.5,0), BackgroundColor3=kc},0.18):Play()
+				tw(track,{BackgroundColor3=tc},0.18):Play()
+			else
+				knob.Position=UDim2.new(0,tx,0.5,0)
+				track.BackgroundColor3=tc
+				knob.BackgroundColor3=kc
+			end
+		end)
 	end
 
 	registerThemeUpdater(function()
@@ -910,12 +936,14 @@ local function makeToggle(parent, initialState, guard)
 	}, track)
 	local function request(newState)
 		local function commit()
-			local okAnim = pcall(update, newState, true)
-			if not okAnim then pcall(update, newState, false) end
-			changedEvent:Fire(newState)
+			withUIMainIdentity(function()
+				local okAnim = pcall(update, newState, true)
+				if not okAnim then pcall(update, newState, false) end
+				changedEvent:Fire(newState)
+			end)
 		end
 		if newState and guard then
-			guard(commit)
+			withUIMainIdentity(function() guard(commit) end)
 		else
 			commit()
 		end
@@ -4096,30 +4124,36 @@ function VantixUI:CreateWindow(config)
 					Set = function(_, mode) if bindObj then bindObj.setMode(mode) end end,
 				},
 				Set = function(_, state)
-					if state and lockReason then return end
-					if tog.getState() ~= state then
-						local okAnim = pcall(tog.set, state, true)
-						if not okAnim then pcall(tog.set, state, false) end
-					end
-					if opts.Callback then
-						safeCall(opts.Callback, state)
-					end
+					withUIMainIdentity(function()
+						if state and lockReason then return end
+						if tog.getState() ~= state then
+							local okAnim = pcall(tog.set, state, true)
+							if not okAnim then pcall(tog.set, state, false) end
+						end
+						if opts.Callback then
+							safeCall(opts.Callback, state)
+						end
+					end)
 				end,
 				_offNoAnim = function()
-					if tog.getState() then pcall(tog.set, false, false) end
-					if opts.Callback then safeCall(opts.Callback, false) end
+					withUIMainIdentity(function()
+						if tog.getState() then pcall(tog.set, false, false) end
+						if opts.Callback then safeCall(opts.Callback, false) end
+					end)
 				end,
 				Get = function()
 					return tog.getState()
 				end,
 				Changed = tog.changed,
 				Lock = function(_, reason)
-					lockReason = typeof(reason)=="string" and reason or DEFAULT_LOCK_REASON
-					if tog.getState() then
-						pcall(tog.set, false, true)
-						if opts.Callback then safeCall(opts.Callback, false) end
-					end
-					showLock(true)
+					withUIMainIdentity(function()
+						lockReason = typeof(reason)=="string" and reason or DEFAULT_LOCK_REASON
+						if tog.getState() then
+							pcall(tog.set, false, true)
+							if opts.Callback then safeCall(opts.Callback, false) end
+						end
+						showLock(true)
+					end)
 				end,
 				Unlock = function()
 					lockReason = nil
