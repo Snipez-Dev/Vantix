@@ -450,7 +450,12 @@ local function pruneThemeUpdaters()
 		local n = 0
 		for i = 1, #list do
 			local item = list[i]
-			if item.inst and item.inst.Parent then
+			local alive = false
+			if item.inst then
+				local ok, parent = pcall(function() return item.inst.Parent end)
+				alive = ok and parent ~= nil
+			end
+			if alive then
 				n += 1
 				list[n] = item
 			end
@@ -461,7 +466,14 @@ local function pruneThemeUpdaters()
 	local n = 0
 	for i = 1, #themeCustom do
 		local item = themeCustom[i]
-		if not item.target or item.target.Parent then
+		local alive = false
+		if not item.target then
+			alive = true
+		else
+			local ok, parent = pcall(function() return item.target.Parent end)
+			alive = ok and parent ~= nil
+		end
+		if alive then
 			n += 1
 			themeCustom[n] = item
 		end
@@ -1962,7 +1974,7 @@ function VantixUI:CreateWindow(config)
 		for _, fn in ipairs(visListeners) do pcall(fn, "Destroy") end
 		table.clear(visListeners)
 		for stop in pairs(activeDrags) do pcall(stop) end
-		pruneThemeUpdaters()
+		pcall(pruneThemeUpdaters)
 	end
 	sg.Destroying:Connect(teardown)
 
