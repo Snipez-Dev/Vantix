@@ -897,14 +897,15 @@ local function makeToggle(parent, initialState, guard)
 		Size=UDim2.fromScale(1,1), ZIndex=7, AutoButtonColor=false,
 	}, track)
 	local function request(newState)
-		if newState and guard then
-			guard(function()
-				update(true, true)
-				changedEvent:Fire(true)
-			end)
-		else
-			update(newState, true)
+		local function commit()
+			local okAnim = pcall(update, newState, true)
+			if not okAnim then pcall(update, newState, false) end
 			changedEvent:Fire(newState)
+		end
+		if newState and guard then
+			guard(commit)
+		else
+			commit()
 		end
 	end
 	tb.MouseButton1Click:Connect(function() request(not state) end)
@@ -4084,13 +4085,16 @@ function VantixUI:CreateWindow(config)
 				},
 				Set = function(_, state)
 					if state and lockReason then return end
-					if tog.getState() ~= state then tog.set(state, true) end
+					if tog.getState() ~= state then
+						local okAnim = pcall(tog.set, state, true)
+						if not okAnim then pcall(tog.set, state, false) end
+					end
 					if opts.Callback then
 						safeCall(opts.Callback, state)
 					end
 				end,
 				_offNoAnim = function()
-					if tog.getState() then tog.set(false, false) end
+					if tog.getState() then pcall(tog.set, false, false) end
 					if opts.Callback then safeCall(opts.Callback, false) end
 				end,
 				Get = function()
@@ -4100,7 +4104,7 @@ function VantixUI:CreateWindow(config)
 				Lock = function(_, reason)
 					lockReason = typeof(reason)=="string" and reason or DEFAULT_LOCK_REASON
 					if tog.getState() then
-						tog.set(false, true)
+						pcall(tog.set, false, true)
 						if opts.Callback then safeCall(opts.Callback, false) end
 					end
 					showLock(true)
