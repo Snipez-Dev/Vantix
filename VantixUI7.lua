@@ -2048,7 +2048,8 @@ function VantixUI:CreateWindow(config)
 	local gameLocked = false
 	local ourIconHidden = false
 	local savedBeh, savedIcon = nil, nil
-	local consecutiveLockedFrames = 0
+	local stuckMoves = 0
+	local lastMovePos = nil
 	local virtualLocked = false
 	local vScreenPos = Vector2.zero
 	local gotDeltaThisFrame = false
@@ -2171,7 +2172,7 @@ function VantixUI:CreateWindow(config)
 				savedBeh = behLocked and beh or (savedBeh or Enum.MouseBehavior.Default)
 				if iconDisabledByGame then
 					savedIcon = false
-				elseif savedIcon == nil then
+				elseif savedIcon == nil and not ourIconHidden then
 					savedIcon = UIS.MouseIconEnabled
 				end
 			end
@@ -2181,25 +2182,15 @@ function VantixUI:CreateWindow(config)
 		local fpNow = isFirstPersonCamera()
 		if fpNow and savedBeh == nil then
 			savedBeh = beh
-			savedIcon = UIS.MouseIconEnabled
+			if not ourIconHidden then savedIcon = UIS.MouseIconEnabled end
 		end
 
 		local needsUnlock = gameLocked or fpNow
 		cursorSink.Modal = needsUnlock
 		if sinkGui then sinkGui.Enabled = needsUnlock end
 
-		if behLocked then
-			consecutiveLockedFrames = consecutiveLockedFrames + 1
-		else
-			consecutiveLockedFrames = 0
-		end
-
-		if needsUnlock then
-			pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
-		end
-
 		-- Fallback: if the game still forces LockCenter every frame over our unlock, drive a virtual cursor via mouse delta
-		if needsUnlock and consecutiveLockedFrames >= 2 then
+		if needsUnlock and stuckMoves >= 8 then
 			if not virtualLocked then
 				virtualLocked = true
 				virtualCursorState.locked = true
@@ -2228,6 +2219,7 @@ function VantixUI:CreateWindow(config)
 
 		local wantsCustom = (config.CustomCursor ~= false) and (config.CustomCursor == true or gameLocked or fpNow or virtualLocked)
 		if wantsCustom then
+			if ourIconHidden and UIS.MouseIconEnabled then savedIcon = true end
 			customCursor.Position = UDim2.fromOffset(math.floor(vScreenPos.X + 0.5), math.floor(vScreenPos.Y + 0.5))
 			customCursor.Visible = true
 			ourIconHidden = true
@@ -2245,7 +2237,8 @@ function VantixUI:CreateWindow(config)
 			gameLocked = false
 			savedBeh = nil
 			savedIcon = nil
-			consecutiveLockedFrames = 0
+			stuckMoves = 0
+			lastMovePos = nil
 			virtualLocked = false
 			virtualCursorState.locked = false
 			pressedVirtualBtn = nil
@@ -2289,10 +2282,9 @@ function VantixUI:CreateWindow(config)
 					if b == Enum.MouseBehavior.LockCenter or (b == Enum.MouseBehavior.LockCurrentPosition and not rmb) then
 						if not gameLocked then
 							savedBeh = b
-							if savedIcon == nil then savedIcon = ourIconHidden and false or UIS.MouseIconEnabled end
+							if savedIcon == nil and not ourIconHidden then savedIcon = UIS.MouseIconEnabled end
 						end
 						gameLocked = true
-						pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
 					end
 				end
 			end))
@@ -2303,6 +2295,18 @@ function VantixUI:CreateWindow(config)
 				end
 			end))
 			table.insert(cursorConns, UIS.InputChanged:Connect(function(inp)
+				if inp.UserInputType == MOUSE_MOVE and (inp.Delta.X ~= 0 or inp.Delta.Y ~= 0)
+					and not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+					local pos = Vector2.new(inp.Position.X, inp.Position.Y)
+					local vpSize = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
+					local atEdge = pos.X <= 2 or pos.Y <= 2 or pos.X >= vpSize.X - 3 or pos.Y >= vpSize.Y - 3
+					if lastMovePos and (pos - lastMovePos).Magnitude < 0.5 and not atEdge then
+						stuckMoves = stuckMoves + 1
+					else
+						stuckMoves = 0
+					end
+					lastMovePos = pos
+				end
 				if not virtualLocked or GuiService.MenuIsOpen then return end
 				if inp.UserInputType == MOUSE_MOVE then
 					if inp.Delta.X ~= 0 or inp.Delta.Y ~= 0 then
@@ -2353,10 +2357,9 @@ function VantixUI:CreateWindow(config)
 			table.clear(cursorConns)
 			virtualLocked = false
 			virtualCursorState.locked = false
-			consecutiveLockedFrames = 0
+			stuckMoves = 0
+			lastMovePos = nil
 			pressedVirtualBtn = nil
-			local hadGameLock = gameLocked
-			local restoreBeh = savedBeh
 			local restoreIcon = savedIcon
 			gameLocked = false
 			savedBeh, savedIcon = nil, nil
@@ -2367,11 +2370,8 @@ function VantixUI:CreateWindow(config)
 				ourIconHidden = false
 				pcall(function() UIS.OverrideMouseIconBehavior = Enum.OverrideMouseIconBehavior.None end)
 				pcall(function()
-					UIS.MouseIconEnabled = (restoreIcon ~= nil) and restoreIcon or true
+					UIS.MouseIconEnabled = restoreIcon ~= false
 				end)
-			end
-			if hadGameLock and restoreBeh == Enum.MouseBehavior.LockCenter then
-				pcall(function() UIS.MouseBehavior = restoreBeh end)
 			end
 		end
 	end
@@ -5373,7 +5373,7 @@ function VantixUI:CreateWindow(config)
 		if not userResized then win.Size = UDim2.new(0, WIN_W, 0, WIN_H) end
 		titlebar.Visible = true
 		body.Visible = true
-		cursorSink.Visible = true
+		cursorSink.Visible = not minimized
 		pcall(function() tw(body,{BackgroundTransparency=0},0.28):Play() end)
 		pcall(function() tw(contentArea,{BackgroundTransparency=0},0.28):Play() end)
 		if sidebar then pcall(function() tw(sidebar,{BackgroundTransparency=0},0.28):Play() end) end
