@@ -4021,6 +4021,7 @@ function VantixUI:CreateWindow(config)
 			local bindKey = typeof(opts.Keybind) == "EnumItem" and opts.Keybind ~= Enum.KeyCode.Unknown and opts.Keybind or nil
 			local bindMode = opts.KeyMode == "Hold" and "Hold" or "Toggle"
 			local keyChanged = Instance.new("BindableEvent")
+			local modeChanged = Instance.new("BindableEvent")
 			local chip, chipLbl, dots, bindObj
 			local spacer = opts.Keybind == false and not keyboardless
 
@@ -4051,6 +4052,7 @@ function VantixUI:CreateWindow(config)
 			end
 
 			keyChanged.Parent = ctl
+			modeChanged.Parent = ctl
 			if opts.Keybind ~= false and not keyboardless then
 				dots = btn(ctl,{name="KeyMenu", text=lucide and "" or "...", size=12, colorKey="raised", tcKey="muted", trans=1, sz=UDim2.new(0,19,0,22), z=10})
 				dots.LayoutOrder = 3
@@ -4083,6 +4085,7 @@ function VantixUI:CreateWindow(config)
 					setMode = function(m)
 						bindMode = m == "Hold" and "Hold" or "Toggle"
 						refreshCtl()
+						modeChanged:Fire(bindMode)
 					end,
 					press = function(down)
 						if lockReason then return end
@@ -4122,6 +4125,7 @@ function VantixUI:CreateWindow(config)
 				KeyMode = {
 					Get = function() return bindMode end,
 					Set = function(_, mode) if bindObj then bindObj.setMode(mode) end end,
+					Changed = modeChanged.Event,
 				},
 				Set = function(_, state)
 					withUIMainIdentity(function()
@@ -5527,7 +5531,12 @@ function VantixUI:CreateWindow(config)
 					if typeof(element.Keybind.Changed) == "RBXScriptSignal" then
 						bind(element.Keybind.Changed, function() self:_scheduleAutoSave() end)
 					end
-					if type(element.KeyMode) == "table" then self.Elements[id .. "#mode"] = element.KeyMode end
+					if type(element.KeyMode) == "table" then
+						self.Elements[id .. "#mode"] = element.KeyMode
+						if typeof(element.KeyMode.Changed) == "RBXScriptSignal" then
+							bind(element.KeyMode.Changed, function() self:_scheduleAutoSave() end)
+						end
+					end
 				end
 			end
 		end
