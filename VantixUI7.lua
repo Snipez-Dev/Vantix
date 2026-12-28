@@ -4934,6 +4934,8 @@ function VantixUI:CreateWindow(config)
 		local Tab = {}
 		local cardCounter = 0
 		local defaultCard = nil
+		local stock = {}
+		local routed = nil
 
 		function Tab:SetColumns(n)
 			n = math.clamp(math.floor(n or 2), 1, 6)
@@ -5074,6 +5076,20 @@ function VantixUI:CreateWindow(config)
 				return math.clamp(math.floor(cw * 0.45), 76, 134)
 			end)
 
+			-- scripts replace tab:AddToggle and co. to register everything for their config,
+			-- so controls on a card go through the tab's method once it was replaced
+			local direct = table.clone(Card)
+			Card._direct = direct
+			for name, stockFn in pairs(stock) do
+				Card[name] = function(_, ...)
+					if Tab[name] == stockFn then return direct[name](Card, ...) end
+					routed = Card
+					local el = Tab[name](Tab, ...)
+					routed = nil
+					return el
+				end
+			end
+
 			function Card:SetTitle(newTitle)
 				titleLbl.Text = tostring(newTitle or "")
 				cardData.titleText = string.lower(titleLbl.Text)
@@ -5115,10 +5131,13 @@ function VantixUI:CreateWindow(config)
 			"AddConsole", "AddDropdown", "AddMultiDropdown", "AddTextBox", "AddInput",
 			"AddColorPicker", "AddKeybind", "AddToggleKey", "AddOpenButtonToggle",
 		}) do
-			Tab[methodName] = function(_, ...)
-				local c = getDefaultCard()
+			stock[methodName] = function(_, ...)
+				local c = routed or getDefaultCard()
+				routed = nil
+				if Tab[methodName] ~= stock[methodName] then return c._direct[methodName](c, ...) end
 				return c[methodName](c, ...)
 			end
+			Tab[methodName] = stock[methodName]
 		end
 
 		function Tab:AddSeparator()
@@ -5509,12 +5528,17 @@ function VantixUI:CreateWindow(config)
 	function ConfigManager:CreateConfig(configName)
 		local config = { Name = configName, Elements = {}, _autoSave = true, _loading = false, _savePending = false }
 
+		-- a script that is still starting would write its defaults over the saved settings
+		function config:_canAutoSave()
+			return self._ready or not (files and isfile(ConfigManager.Folder .. "/" .. self.Name .. ".json"))
+		end
+
 		function config:_scheduleAutoSave()
 			if not self._autoSave or self._loading or tornDown or self._savePending then return end
 			self._savePending = true
 			task.delay(0.5, function()
 				self._savePending = false
-				if self._autoSave and not self._loading and not tornDown then
+				if self._autoSave and not self._loading and not tornDown and self:_canAutoSave() then
 					self:Save()
 				end
 			end)
@@ -5543,7 +5567,7 @@ function VantixUI:CreateWindow(config)
 
 		if player and typeof(player.OnTeleport) == "RBXScriptSignal" then
 			bind(player.OnTeleport, function()
-				if config._autoSave and not config._loading and not tornDown then
+				if config._autoSave and not config._loading and not tornDown and config:_canAutoSave() then
 					pcall(config.Save, config)
 				end
 			end)
@@ -5551,18 +5575,25 @@ function VantixUI:CreateWindow(config)
 
 		function config:Save()
 			if not files then return false end
-			local data = {}
+			local path = ConfigManager.Folder .. "/" .. self.Name .. ".json"
+			-- keep settings of controls that don't exist right now, some tabs only show up in certain games
+			local data
+			if isfile(path) then
+				pcall(function() data = HttpService:JSONDecode(readfile(path)) end)
+			end
+			if type(data) ~= "table" then data = {} end
 			for id, el in pairs(self.Elements) do
 				if el and el.Get then data[id] = pack(el:Get()) end
 			end
 			ensureFolder(ConfigManager.Folder)
-			local ok = pcall(writefile, ConfigManager.Folder .. "/" .. self.Name .. ".json", HttpService:JSONEncode(data))
+			local ok = pcall(writefile, path, HttpService:JSONEncode(data))
 			if ok then ConfigManager:SetLast(self.Name) end
 			return ok
 		end
 
 		function config:Load()
 			self._loaded = true
+			self._ready = true
 			local path = ConfigManager.Folder .. "/" .. self.Name .. ".json"
 			if not (files and isfile(path)) then return false end
 			local ok, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
@@ -5643,6 +5674,8 @@ function VantixUI:CreateWindow(config)
 
 	function ConfigManager:AddConfigSection(tab, cfg, opts)
 		opts = opts or {}
+		cfg._ready = true
+		tab = rawget(tab, "_direct") or tab
 		local manager = self
 		local function note(text)
 			if opts.Notify then safeCall(opts.Notify, text) return end
