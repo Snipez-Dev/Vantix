@@ -459,6 +459,26 @@ local THEMES = {
 	},
 }
 
+-- New Year's Eve look: fireworks behind the window in the neutral default colours. While active
+-- it wins over theme and accent colours from scripts and configs. The requested theme name is
+-- still remembered, so saved settings stay as they are.
+-- getgenv().VantixSilvester = true / false (before loading) forces it on or off.
+local Silvester = {
+	endHour = 6, -- stays on into 1 January until this local hour
+	panelTransparency = 0.36,
+}
+do
+	local forced
+	if type(getgenv) == "function" then forced = getgenv().VantixSilvester end
+	if type(forced) == "boolean" then
+		Silvester.active = forced
+	else
+		local now = os.date("*t")
+		Silvester.active = (now.month == 12 and now.day == 31)
+			or (now.month == 1 and now.day == 1 and now.hour < Silvester.endHour)
+	end
+end
+
 local activeThemeName = "Vantix"
 local K = {}
 for k, v in pairs(THEMES.Vantix) do
@@ -621,6 +641,7 @@ end
 local function setTheme(themeName)
 	if not THEMES[themeName] then return end
 	activeThemeName = themeName
+	if Silvester.active then return end
 	local theme = THEMES[themeName]
 	for k, v in pairs(theme) do
 		K[k] = v
@@ -637,7 +658,7 @@ end
 
 local ACCENT_KEYS = { "white", "logoTop", "logoMid", "logoBot" }
 local function setAccentColor(color)
-	if typeof(color) ~= "Color3" then return end
+	if Silvester.active or typeof(color) ~= "Color3" then return end
 	if K.white == color and K.logoMid == color then return end
 	K.white   = color
 	K.logoTop = shade(color, 1.35)
@@ -883,6 +904,242 @@ local function img(parent, p)
 		registerThemeProp(i, "ImageColor3", colorKey)
 	end
 	return i
+end
+
+-- fireworks sky that sits behind the window content
+do
+	local MAX_PARTICLES = 640
+	local STAR_COUNT = 46
+	local WHITE = Color3.fromRGB(255, 255, 255)
+	local SILVER = Color3.fromRGB(196, 196, 196)
+	local SHADES = {
+		WHITE,
+		Color3.fromRGB(228, 228, 228),
+		Color3.fromRGB(202, 202, 202),
+		Color3.fromRGB(172, 172, 172),
+	}
+	local KINDS = { "peony", "peony", "ring", "willow", "crackle" }
+
+	local function between(a, b)
+		return a + math.random() * (b - a)
+	end
+
+	function Silvester.createSky(parent, zIndex)
+		local sky = inst("CanvasGroup", {
+			Name = "SilvesterSky", BackgroundTransparency = 1, BorderSizePixel = 0,
+			Size = UDim2.fromScale(1, 1), ZIndex = zIndex,
+		}, parent)
+		rnd(sky, CORNER)
+
+		-- the gradient has to sit on a child, on the CanvasGroup it would tint the fireworks too
+		local night = inst("Frame", {
+			Name = "Night", BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+			Size = UDim2.fromScale(1, 1), ZIndex = 1,
+		}, sky)
+		inst("UIGradient", { Rotation = 90, Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0,    Color3.fromRGB(0,  0,  0 )),
+			ColorSequenceKeypoint.new(0.62, Color3.fromRGB(10, 10, 10)),
+			ColorSequenceKeypoint.new(1,    Color3.fromRGB(24, 24, 24)),
+		}) }, night)
+
+		local function dot(z, color)
+			local f = inst("Frame", {
+				AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0,
+				BackgroundColor3 = color or WHITE, ZIndex = z,
+			}, sky)
+			rnd(f, 99)
+			return f
+		end
+
+		local stars = {}
+		for i = 1, STAR_COUNT do
+			local f = dot(2)
+			local d = math.random() < 0.8 and 1 or 2
+			f.Size = UDim2.fromOffset(d, d)
+			f.Position = UDim2.fromScale(math.random(), math.random() * 0.92)
+			stars[i] = { f = f, base = between(0.4, 0.75), phase = between(0, 6.28), speed = between(0.8, 2.6) }
+		end
+
+		local live, pool, count = {}, {}, 0
+		local rockets, flashes = {}, {}
+		local nextLaunch, clock = 0, 0
+
+		local function spawn(x, y, vx, vy, life, color, thick, stretch, drag, grav, twinkle)
+			local p = table.remove(pool)
+			if not p then
+				if count >= MAX_PARTICLES then return end
+				count += 1
+				p = { f = dot(4) }
+			end
+			p.x, p.y, p.vx, p.vy = x, y, vx, vy
+			p.age, p.life, p.thick, p.stretch = 0, life, thick, stretch
+			p.drag, p.grav, p.twinkle = drag, grav, twinkle
+			p.f.BackgroundColor3 = color
+			p.f.BackgroundTransparency = 1
+			p.f.Visible = true
+			live[#live + 1] = p
+		end
+
+		local function place(f, x, y, vx, vy, thick, stretch)
+			local len = math.clamp(math.sqrt(vx * vx + vy * vy) * stretch, thick, 24)
+			f.Size = UDim2.fromOffset(len, thick)
+			f.Rotation = math.deg(math.atan2(vy, vx))
+			f.Position = UDim2.fromOffset(x, y)
+		end
+
+		local function flash(x, y, color, radius)
+			local rings = {}
+			for i = 1, 3 do
+				local f = dot(3, color)
+				f.Position = UDim2.fromOffset(x, y)
+				f.Size = UDim2.fromOffset(0, 0)
+				rings[i] = f
+			end
+			flashes[#flashes + 1] = { rings = rings, age = 0, life = 0.55, radius = radius }
+		end
+
+		local function burst(x, y, color, kind, s)
+			flash(x, y, color, 84 * s)
+			if kind == "ring" then
+				for i = 1, 40 do
+					local a = i / 40 * math.pi * 2
+					spawn(x, y, math.cos(a) * 270 * s, math.sin(a) * 270 * s, between(1.1, 1.4), color, 3.6, 0.085, 2.1, 70 * s)
+				end
+				for i = 1, 18 do
+					local a = i / 18 * math.pi * 2
+					spawn(x, y, math.cos(a) * 130 * s, math.sin(a) * 130 * s, between(0.9, 1.2), WHITE, 3, 0.07, 2.1, 70 * s)
+				end
+			elseif kind == "willow" then
+				for _ = 1, 44 do
+					local a, v = between(0, math.pi * 2), between(70, 230) * s
+					spawn(x, y, math.cos(a) * v, math.sin(a) * v - 25 * s, between(1.7, 2.5), SILVER, 2.8, 0.14, 1.5, 115 * s, true)
+				end
+			else
+				local crackle = kind == "crackle"
+				for _ = 1, 64 do
+					-- projected sphere: dense at the rim, a few sparks near the centre
+					local a, u = between(0, math.pi * 2), between(-1, 1)
+					local v = math.sqrt(1 - u * u) * between(240, 310) * s
+					local col = math.random() < 0.12 and WHITE or color
+					spawn(x, y, math.cos(a) * v, math.sin(a) * v, between(1.1, 1.8), col, crackle and 3 or 3.6, 0.085, 2.1, 85 * s, crackle)
+				end
+			end
+		end
+
+		local function launch(w, h, s)
+			local gravity = 420 * s
+			local x = between(0.08, 0.92) * w
+			local apex = between(0.12, 0.55) * h
+			rockets[#rockets + 1] = {
+				x = x, y = h + 6,
+				vx = between(-28, 28) * s,
+				vy = -math.sqrt(2 * gravity * (h + 6 - apex)),
+				gravity = gravity, emit = 0,
+				color = SHADES[math.random(#SHADES)],
+				kind = KINDS[math.random(#KINDS)],
+				f = dot(5),
+			}
+		end
+
+		local function step(dt)
+			local w, h = sky.AbsoluteSize.X, sky.AbsoluteSize.Y
+			if w < 60 or h < 60 then return end
+			dt = math.min(dt, 1 / 20)
+			clock += dt
+			local s = math.clamp(math.min(w, h) / 480, 0.55, 1.7)
+
+			for _, star in ipairs(stars) do
+				star.f.BackgroundTransparency = math.clamp(star.base + math.sin(clock * star.speed + star.phase) * 0.28, 0, 1)
+			end
+
+			nextLaunch -= dt
+			if nextLaunch <= 0 then
+				local room = math.clamp(math.floor(w / 110), 2, 7) - #rockets
+				local salvo = math.random() < 0.2 and 3 or 1
+				for _ = 1, math.min(room, salvo) do launch(w, h, s) end
+				nextLaunch = between(0.2, 0.65)
+			end
+
+			for i = #rockets, 1, -1 do
+				local r = rockets[i]
+				r.vy += r.gravity * dt
+				r.x += r.vx * dt
+				r.y += r.vy * dt
+				r.emit += dt
+				if r.emit >= 0.022 then
+					r.emit = 0
+					spawn(r.x, r.y, between(-16, 16), between(10, 55), between(0.25, 0.5), SILVER, 2.6, 0.07, 2.5, 60)
+				end
+				if r.vy >= -40 * s then
+					burst(r.x, r.y, r.color, r.kind, s)
+					r.f:Destroy()
+					table.remove(rockets, i)
+				else
+					place(r.f, r.x, r.y, r.vx, r.vy, 4, 0.045)
+				end
+			end
+
+			for i = #flashes, 1, -1 do
+				local fl = flashes[i]
+				fl.age += dt
+				local t = fl.age / fl.life
+				if t >= 1 then
+					for _, f in ipairs(fl.rings) do f:Destroy() end
+					table.remove(flashes, i)
+				else
+					local grow = 0.3 + 0.7 * (1 - (1 - t) ^ 3)
+					for n, f in ipairs(fl.rings) do
+						local d = fl.radius * grow * n * 0.8
+						f.Size = UDim2.fromOffset(d, d)
+						local rest = 0.72 + n * 0.07
+						f.BackgroundTransparency = rest + (1 - rest) * t
+					end
+				end
+			end
+
+			for i = #live, 1, -1 do
+				local p = live[i]
+				p.age += dt
+				if p.age >= p.life then
+					p.f.Visible = false
+					live[i] = live[#live]
+					live[#live] = nil
+					pool[#pool + 1] = p
+				else
+					local damp = math.exp(-p.drag * dt)
+					p.vx *= damp
+					p.vy = p.vy * damp + p.grav * dt
+					p.x += p.vx * dt
+					p.y += p.vy * dt
+					local t = p.age / p.life
+					local alpha = t < 0.55 and 0 or (t - 0.55) / 0.45
+					if p.twinkle and t > 0.45 then
+						alpha = math.random() < 0.45 and 1 or alpha * 0.5
+					end
+					p.f.BackgroundTransparency = alpha
+					place(p.f, p.x, p.y, p.vx, p.vy, p.thick, p.stretch)
+				end
+			end
+		end
+
+		local conn
+		local pending = 0
+		conn = RunService.Heartbeat:Connect(function(dt)
+			if not sky.Parent then
+				conn:Disconnect()
+				return
+			end
+			local gui = sky:FindFirstAncestorOfClass("ScreenGui")
+			if not (gui and gui.Enabled and parent.Visible) then return end
+			-- 60 updates a second are plenty, faster clients would only redraw the sky more often
+			pending += dt
+			if pending < 1 / 62 then return end
+			step(pending)
+			pending = 0
+		end)
+		sky.Destroying:Connect(function() conn:Disconnect() end)
+		return sky
+	end
 end
 
 local function makeToggle(parent, initialState, guard)
@@ -2390,6 +2647,7 @@ function VantixUI:CreateWindow(config)
 	win.Active = true
 	brd(win, "border", 1)
 	rnd(win, 10)
+	if Silvester.active then Silvester.createSky(win, 2) end
 
 	local outerGlow = frame(win,{
 		name="OuterGlow", colorKey="white", trans=0.93,
@@ -2539,7 +2797,7 @@ function VantixUI:CreateWindow(config)
 	local body
 
 	local titlebar = frame(win,{
-		name="Titlebar", colorKey="bg",
+		name="Titlebar", colorKey="bg", trans=Silvester.active and 1 or 0,
 		size=UDim2.new(1,0,0,38), z=5,
 	})
 	rnd(titlebar, 10)
@@ -3436,6 +3694,7 @@ function VantixUI:CreateWindow(config)
 
 	function Window:CreateTag(text, bgColor, textColor, iconName, copyButton)
 		tagCount = tagCount + 1
+		if Silvester.active then bgColor, textColor = K.white, nil end
 		local accent = bgColor
 		local tWrap = frame(tagContainer,{
 			name="Tag_"..text, colorKey="raised",
@@ -4978,7 +5237,7 @@ function VantixUI:CreateWindow(config)
 			cardCounter = cardCounter + 1
 
 			local cardFrame = frame(colFrame,{
-				name="Card_"..title, colorKey="surface",
+				name="Card_"..title, colorKey="surface", trans=Silvester.active and Silvester.panelTransparency or 0,
 				size=UDim2.new(1,0,0,0), z=7, clip=false,
 			})
 			cardFrame.LayoutOrder = cardCounter
@@ -5397,9 +5656,12 @@ function VantixUI:CreateWindow(config)
 		titlebar.Visible = true
 		body.Visible = true
 		cursorSink.Visible = not minimized
-		pcall(function() tw(body,{BackgroundTransparency=0},0.28):Play() end)
-		pcall(function() tw(contentArea,{BackgroundTransparency=0},0.28):Play() end)
-		if sidebar then pcall(function() tw(sidebar,{BackgroundTransparency=0},0.28):Play() end) end
+		-- under the Silvester look these stay clear so the sky shows through
+		if not Silvester.active then
+			pcall(function() tw(body,{BackgroundTransparency=0},0.28):Play() end)
+			pcall(function() tw(contentArea,{BackgroundTransparency=0},0.28):Play() end)
+			if sidebar then pcall(function() tw(sidebar,{BackgroundTransparency=0},0.28):Play() end) end
+		end
 		pcall(function()
 			for _,d in ipairs(loadLayer:GetDescendants()) do
 				if d:IsA("TextLabel") then tw(d,{TextTransparency=1},0.2):Play()
@@ -5946,6 +6208,19 @@ function VantixUI:CreateNewWindow(config)
 	registerThemeProp(panel, "BackgroundColor3", "bg")
 	inst("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, panel)
 	tw(panel, { GroupTransparency = 0 }, 0.22, Enum.EasingStyle.Quint):Play()
+
+	if Silvester.active then
+		local sky = Silvester.createSky(card, 2)
+		panel.ZIndex = 3
+		panel.BackgroundTransparency = Silvester.panelTransparency
+		-- the card sizes itself from its children, so the sky follows the panel in pixels
+		local function fitSky()
+			local size = panel.AbsoluteSize / cardScale.Scale
+			sky.Size = UDim2.fromOffset(size.X, size.Y)
+		end
+		panel:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitSky)
+		task.defer(fitSky)
+	end
 
 	local header = frame(panel, { name = "Header", colorKey = "surface", size = UDim2.new(1, 0, 0, 38), z = 3 })
 	rnd(header, CORNER)
